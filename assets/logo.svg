@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="shieldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0EA5E9"/>
+      <stop offset="100%" stop-color="#2563EB"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#34D399"/>
+      <stop offset="100%" stop-color="#10B981"/>
+    </linearGradient>
+  </defs>
+  <!-- Shield base with ~12% outer margin -->
+  <path d="M64 14 L106 30 V62 C106 88 87.5 106.5 64 114 C40.5 106.5 22 88 22 62 V30 Z"
+        fill="url(#shieldGrad)" stroke="#0F172A" stroke-opacity="0.18" stroke-width="2"/>
+  <!-- Inner radar rings -->
+  <circle cx="64" cy="60" r="26" fill="none" stroke="#FFFFFF" stroke-opacity="0.32" stroke-width="2.5"/>
+  <circle cx="64" cy="60" r="15" fill="none" stroke="#FFFFFF" stroke-opacity="0.55" stroke-width="2.5"/>
+  <!-- Crosshair lines -->
+  <line x1="64" y1="30" x2="64" y2="90" stroke="#FFFFFF" stroke-opacity="0.32" stroke-width="2"/>
+  <line x1="34" y1="60" x2="94" y2="60" stroke="#FFFFFF" stroke-opacity="0.32" stroke-width="2"/>
+  <!-- Radar sweep wedge -->
+  <path d="M64 60 L64 34 A26 26 0 0 1 86.5 47 Z" fill="url(#accentGrad)" fill-opacity="0.72"/>
+  <!-- Center target node -->
+  <circle cx="64" cy="60" r="5.5" fill="#FFFFFF"/>
+  <!-- Network forensic nodes -->
+  <circle cx="80" cy="46" r="4.5" fill="#34D399" stroke="#FFFFFF" stroke-width="1.8"/>
+  <circle cx="48" cy="72" r="3.5" fill="#FBBF24" stroke="#FFFFFF" stroke-width="1.5"/>
+  <!-- Magnifying lens handle accent at bottom-right -->
+  <path d="M84 80 L95 91" stroke="#FFFFFF" stroke-width="5.5" stroke-linecap="round"/>
+</svg>

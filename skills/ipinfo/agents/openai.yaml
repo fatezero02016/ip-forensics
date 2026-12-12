@@ -1,0 +1,4 @@
+interface:
+  display_name: "IP Info"
+  short_description: "Deep passive OSINT & residential purity audit for IPv4 addresses"
+  default_prompt: "Use $ipinfo to run a deep passive audit on this IPv4 address (ASN, ARIN/RIPE/JPNIC/RWHOIS, BGP/RPKI, /24 PTR slicing, /28 Shodan cluster, DoH DNSBL, CleanIP/Ping0) and judge its true lineage and sharing hygiene."
