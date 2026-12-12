@@ -1,4 +1,4 @@
 interface:
-  display_name: "IP Info"
-  short_description: "Deep passive OSINT & residential purity audit for IPv4 addresses"
-  default_prompt: "Use $ipinfo to run a deep passive audit on this IPv4 address (ASN, ARIN/RIPE/JPNIC/RWHOIS, BGP/RPKI, /24 PTR slicing, /28 Shodan cluster, DoH DNSBL, CleanIP/Ping0) and judge its true lineage and sharing hygiene."
+  display_name: "IP Forensics"
+  short_description: "5-layer passive IPv4 lineage & risk forensics + IPv6 basic checks"
+  default_prompt: "Use $ipinfo to run 5-layer passive forensics on these IP addresses. Report network lineage (with PeeringDB, ASN-vs-RDAP consistency, FCrDNS, and /24 profiling when deep) separately from operational risk, conflicts, and data gaps."

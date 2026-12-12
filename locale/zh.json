@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "IP Forensics（IP 深度溯源）",
-    "description": "全球通用深度被动 IPv4 溯源与纯净度审计技能：先识地区再精准路由 5 大 RIR + 9 大 NIR、BGP/RPKI 历史、DoH 黑名单、/24 PTR 切片与 Shodan 同段画像。"
+    "title": "IP Forensics（全球五层 IP 血统与风险取证）",
+    "description": "独立评估 IPv4 网络血统（RIR/NIR/RWHOIS/PeeringDB/FCrDNS/全段PTR）与使用风险（10区DoH DNSBL/全球与出海遥测），支持 IPv6 基础核查与多格式报告导出。"
   }
 }

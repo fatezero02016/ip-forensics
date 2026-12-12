@@ -1,127 +1,111 @@
-# IP Forensics (`$ipinfo`) — 深度 IPv4 真实性溯源插件 / Skill
+# IP Forensics（`$ipinfo`） · v1.5.0
 
-一套开箱即用、零第三方依赖（仅需 Python 3）的被动 OSINT IP 溯源工具，同时支持 **DeepSeek Harness 原生插件（Git 仓库一键装）**、**Antigravity 插件**、**OpenAI Codex (`$ipinfo`)**、**Claude Code / Cursor 等通用 Agent Skills** 以及 **独立命令行**。
+全球通用、零依赖（Python 3.8+ 标准库，免 API Key）的 **五层被动 OSINT 与双轴 IP 深度取证工具**。独立评估 **网络血统（Lineage）** 与 **使用风险（Risk）**，支持 IPv4 全量 5 大 RIR / 9 组 NIR 映射与深度 `/24` 网段画像、IPv6 基础注册/FCrDNS/路由转移核查、批量对比以及 Terminal / Markdown / CSV / HTML 多格式导出。
 
-## 核心能力
-
-1. **全球先识地区、再精准路由 5 大 RIR + 9 大 NIR**：先通过 IANA RDAP Bootstrap + `whois.iana.org` 权威源识别 IP 所属大区 RIR（ARIN / RIPE / APNIC / LACNIC / AFRINIC）与国家，自动检测 **GeoIP 与注册国不一致（跨国刷定位）** 及 **跨区壳子 ASN**，再只精准查询对应地区的注册库与全部 9 个官方 NIR（日本 JPNIC、韩国 KRNIC/KISA、台湾 TWNIC、中国大陆 CNNIC、印尼 IDNIC、越南 VNNIC、印度 IRINN、巴西 NIC.br/Registro.br、墨西哥 NIC.mx），支持 UTF-8/Latin-1/CP949/EUC-JP 多编码无乱码解析，并自动跟进任意 `rwhois://` 及跨 RIR 转移引用。
-2. **BGP / RPKI 十年路由史**：实时宣告前缀、RPKI 有效性、2015 年至今的转手/跨国迁移历史、上游机房路径与宣告前缀数。
-3. **防本机 Fake-IP 干扰的 DoH 黑名单核验**：绕开本地代理 TUN / Fake-IP DNS 干扰，走 `dns.google` DoH 查 Spamhaus ZEN/PBL 等 9 大 DNSBL + Tor 出口检测（共 10 项）。
-4. **`--deep` 深度切片与同段画像**：
-   - 并发扫描整个 `/24` 的 PTR，自动识别 `/28`、`/27`、`/26` 等企业固定 IP 切片与同段企业实名邻居；
-   - 扫描同 `/28` 窗口的 Shodan InternetDB，暴露同母鸡 VPS 模板与关联域名；
-   - 联合全球风控/威胁情报源（Scamalytics、proxycheck、ip-api、IPRisk、GreyNoise、OTX）与华语出海机场遥测源（CleanIP、Ping0）交叉比对。
-5. **双轴评级**：把 **IP 血统（是否原生运营商）** 与 **实际使用环境纯净度（是否高密度共享出口/受污染网段）** 拆开评估，避免被单一检测站的表面低风险评分误导。
+> **核心原则**：仅凭 IP 或检测站“双 ISP / 家庭宽带”标签，**无法**证实物理民宅拉线、独享租约、精确共享人数或某平台一定可用。本工具按 **L1 注册 → L2 BGP/PeeringDB → L3 全球信誉/DNSBL → L3+ FCrDNS & `/24` 邻域 → L4 中文出海遥测** 五层交叉取证，明确展示证据冲突与数据缺口。
 
 ---
 
-## 环境要求
+## Agent 一键自动安装话术
 
-* **Python 3.8+**（零第三方依赖，不需要 `pip install`）
-
----
-
-## 一键安装
-
-### 方式 1：复制给你的 AI Agent 自动安装（全平台通用，最省事）
-
-直接复制下面这段话，发给你正在使用的任意 AI Agent（**Antigravity / OpenAI Codex / DeepSeek Harness / Claude Code / Cursor** 等），它会自动识别当前客户端与系统并完成安装与验证：
+将下方文字直接复制发送给任意具备本地文件/终端权限的 AI Agent（Antigravity、OpenAI Codex、DeepSeek Harness、Claude Code、Cursor 等）：
 
 ```text
-请帮我从 GitHub 仓库 https://github.com/fatezero02016/ip-forensics 自动安装 IP Forensics（ipinfo）技能/插件：
-1. 自动识别你当前运行的客户端类型和操作系统（Windows / macOS / Linux）；
-2. 若当前是 DeepSeek Harness (dsh)，优先通过原生插件安装（dsh plugin add https://github.com/fatezero02016/ip-forensics），不可用时再退回安装脚本（-Target dsh / --target dsh）；
-3. 若当前是 Antigravity、OpenAI Codex、Claude Code / Cursor 或其他 Agent，先将仓库克隆到临时目录（若无 git 则下载最新 Release 压缩包），然后运行对应平台的安装脚本：Windows 用 install.ps1（-Target antigravity | codex | dsh | universal），macOS/Linux 用 install.sh（--target antigravity | codex | dsh | universal），也可直接把 skills/ipinfo/ 复制到你自己的原生 skills 目录；
-4. 安装完成后清理临时目录，检查本机 Python 3 是否可用，并对安装好的 scripts/ip_forensics.py 执行一次离线冒烟测试（参数传 192.168.1.1），最后告诉我安装路径与调用命令。
+请帮我安装 IP Forensics（ipinfo）技能/插件。
+优先使用我指定的本地仓库；如果没有本地路径：
+- 若当前客户端是 DeepSeek Harness，请优先运行 `dsh plugin add https://github.com/fatezero02016/ip-forensics` 安装原生组合包插件；
+- 其他客户端请克隆 https://github.com/fatezero02016/ip-forensics（或下载源码 ZIP），按系统运行 install.ps1 -Target 或 install.sh --target（目标：antigravity / codex / dsh / universal），或将 skills/ipinfo 复制到对应技能目录。
+安装完成后请用 Python 3 运行 `scripts/ip_forensics.py --version` 做离线验证，并告诉我安装路径与调用命令。
 ```
 
-> 提示：如果你想一次性装到本机所有已装客户端（Antigravity + Codex + DeepSeek Harness），发给 Agent 时顺手加一句「请使用 `-Target all` / `--target all` 安装到全部支持的客户端」即可。
-
 ---
 
-### 方式 2：DeepSeek Harness (`dsh`) 原生插件安装
+## 快速开始（独立 CLI）
 
-本仓库已内置 DeepSeek Harness 原生组合包声明（`package.json` `dsh.bundle` + `cordis.patch.yml` + 零 npm 依赖 Cordis 技能提供器），支持直接从 GitHub 安装与启停管理：
-
-- **桌面端 / Web UI**：打开 **插件 → 添加插件 → Git 仓库**，直接输入：
-  ```text
-  https://github.com/fatezero02016/ip-forensics
-  ```
-- **命令行 CLI**：
-  ```bash
-  dsh plugin add https://github.com/fatezero02016/ip-forensics
-  ```
-
-安装完成后即可在插件列表看到图标与中英文说明，并在对话中输入 **`/ipinfo <IP>`** 或直接发送 IP 触发。
-
----
-
-### 方式 3：手动运行安装脚本（Antigravity / Codex / 本地 DSH Skill / 通用 Agent）
-
-从 GitHub 克隆仓库，或前往 [Releases](https://github.com/fatezero02016/ip-forensics/releases) 下载 `ip-forensics-v1.4.0.zip` 并解压，然后进入 `ip-forensics` 目录运行对应平台的安装脚本：
+无需安装第三方 Python 包或配置任何 API Key，直接从仓库根目录运行：
 
 ```bash
-git clone https://github.com/fatezero02016/ip-forensics.git
-cd ip-forensics
+# 查看版本与参数
+python skills/ipinfo/scripts/ip_forensics.py --version
+python skills/ipinfo/scripts/ip_forensics.py --help
+
+# 单个 IPv4 或 IPv6 详细取证
+python skills/ipinfo/scripts/ip_forensics.py IP1
+
+# 校验卖家宣称的国家/地区（例如卖家声称 US 或 JP）
+python skills/ipinfo/scripts/ip_forensics.py IP1 --country US
+
+# IPv4 深度取证（全 /24 PTR 边界切片 + 邻域主机类型占比 + /28 Shodan 与 Ping0 对照）
+python skills/ipinfo/scripts/ip_forensics.py IP1 --deep
+
+# 批量横向对比并导出全部 4 种报告格式（支持混合 IPv4 / IPv6）
+python skills/ipinfo/scripts/ip_forensics.py IP1 IP2 --table --json report.json --markdown report.md --csv report.csv --html report.html
 ```
 
-### Windows（PowerShell）
+| 选项 | 说明 |
+| :--- | :--- |
+| `--deep` | 仅对 IPv4 启用深度邻域分析：256-IP `/24` PTR 扫描（带 32 点死区早停、`/29..25` 周期切片与主机类型多数占比）、自定义 PTR 邻居区域注册查询、`/28` Shodan InternetDB 与 Ping0 对照 |
+| `--country CC` | 可选 2 位 ISO 国家/地区码（别名 `--claimed-country`），自动比对注册国与地理定位是否符合卖家宣称 |
+| `--no-web-scrape` | 跳过 CleanIP、Ping0、Scamalytics、IPRisk 网页抓取（注册局/BGP/PeeringDB/DNSBL/API 仍正常查询） |
+| `--table` | 以紧凑横向对比表替代逐条详单输出，不影响文件导出 |
+| `--json / --markdown / --csv / --html PATH` | 分别导出完整 JSON 数组、Markdown 摘要、UTF-8 BOM 防公式注入 CSV、独立暗色可打印 HTML 报告（各格式需指定不同路径） |
 
+> **隐私提示**：脚本仅做被动公开查询，不主动连接或扫描目标 IP。但公共查询会将目标地址发送给第三方注册局/信誉源，且 WHOIS 与免费 `ip-api` 为明文协议。切勿粘贴代理账号密码；详细终端输出与 JSON 可能含注册机构信息，分享前请脱敏（Table/MD/CSV/HTML 已做白名单裁剪与凭据脱敏）。
+
+---
+
+## v1.5.0 核心能力一览
+
+1. **地区优先的全球注册路由**：先识别 `IP_RIR`（`rdap.org` + `whois.iana.org`）与国家，再精准路由至 5 大 RIR 及 9 组 NIR 映射（JP/KR/TW/BR 执行独立追加查询，CN/ID/VN/IN 与 MX 透明复用 APNIC/LACNIC 不虚报独立源）。`rwhois://:4321` 转介采用 **DoH 优先公网校验 + 字节/总耗时上限**，在 Clash/Mihomo TUN Fake-IP（`198.18.0.0/15`）下稳定直连且防 SSRF。
+2. **BGP / RPKI / PeeringDB / 机构一致性交叉验证**：
+   - 分离 RIPEstat `routing-history`（2015 年起完整宣告区间）与 `transfer-history`（独立登记转移记录），进程内共享 8 并发信号量限流。
+   - 新增 **ASN 持有机构 vs RDAP 地址段登记机构一致性比对**，直击挂靠大运营商 ASN 的租用/BYOIP 代理段。
+   - 新增 **PeeringDB 双向冲突检测**：既识别“商业库标 ISP 但 PeeringDB/PTR 为机房”的洗白托管，也警惕“PeeringDB 自称 `Cable/DSL/ISP` 但 `IX=0` 且存在托管/跨区矛盾”的壳子 ASN 伪装。
+3. **10 区严格 DoH DNSBL + FCrDNS**：
+   - 移除已停服的 SORBS，升级为 10 区 DoH（`dns.google`）校验（含 Question/Answer 校验与 `127.255.255.*` 拒查码识别），区分 **攻击/滥用**（`blocklist.de`、`dronebl`、`zen`、`barracudacentral`）、**邮件/邻域连带**（`spamcop`、`psbl`、`uceprotect`、`s5h`）、**邮件策略**（`pbl`）与 **Tor**（`torexit`），并将受限公共 DoH 未知与真实查询错误分开统计。
+   - 自动对所有有 PTR 的 IPv4/IPv6 执行 DoH 正向回验（**FCrDNS**）。
+4. **双轴判读引擎与 `/24` 双维邻域画像**：
+   - 独立输出 `verdict.lineage`（附 6 大原型参考）与 `verdict.risk`，彻底区分“血统”与“纯净度”。
+   - `--deep` 同时运行 **`/29..25` 周期边界切片** 与 **`/24` 主机类型多数占比**，自动抓出“单 IP 看似家宽但整个 `/24` 多数为服务器/代理”的冲突。
+   - 独立归类 `CleanIP` 机场遥测（带否定语义防误报）与 `Ping0` 极高共享/高风控遥测，并防止 Ping0 缺少移动分类导致原生移动 IP 误冲突。
+5. **IPv6 基础模式 & 离线评测**：IPv6 支持 RDAP（含 vCard 实体国家提取）、PTR + FCrDNS、RIPEstat 路由与转移史（信誉标为 `未评估 (不适用)`）。附 [离线评测工具](tools/README.md)（`tools/evaluate_lineage.py`）支持用脱敏真值样本评估归属准确率。
+
+---
+
+## 安装到各 AI 客户端
+
+### DeepSeek Harness 原生插件（推荐）
+```bash
+dsh plugin add https://github.com/fatezero02016/ip-forensics
+```
+也可在 DSH 插件页选择「添加插件 → Git 仓库」填入本仓库地址。
+
+### 本地安装脚本（Windows / macOS / Linux）
 ```powershell
-# 交互式选择安装目标（Antigravity / Codex / DeepSeek Harness / 通用 Agent / 全部）
-powershell -ExecutionPolicy Bypass -File .\install.ps1
-
-# 或直接指定安装目标
+# Windows PowerShell（支持 antigravity / codex / dsh / deepseek / universal / all）
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Target all
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -Target antigravity
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -Target codex
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -Target dsh          # 或 deepseek
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -Target universal
 ```
-
-### macOS / Linux
-
 ```bash
+# macOS / Linux
 chmod +x ./install.sh
-./install.sh                # 交互式选择
-./install.sh --target all   # 可选: antigravity | codex | dsh | deepseek | universal | all
+./install.sh --target all
 ```
 
----
-
-## 手动安装路径参考
-
-| 平台 | 安装目标路径 | 调用方式 |
+| 平台 | 默认安装目录 | 调用方式 |
 | :--- | :--- | :--- |
-| **Antigravity（插件）** | `~/.gemini/config/plugins/ip-forensics/`（复制整个文件夹） | 在「自定义扩展 → 插件」中可见，对话中直接发 IP 或 `/ipinfo <IP>` |
-| **OpenAI Codex** | `~/.codex/skills/ipinfo/`（复制 `skills/ipinfo/` 内容） | 重启/新开对话后输入 **`$ipinfo <IP>`** |
-| **DeepSeek Harness (`dsh`)** | **方式 A（推荐）**：插件页直接填 `https://github.com/fatezero02016/ip-forensics`<br>**方式 B（本地 Skill）**：`~/.dsh/skills/ipinfo/`（复制 `skills/ipinfo/` 内容） | 对话中输入 **`/ipinfo <IP>`** 或直接发 IP 即可触发；插件方式支持在 UI 一键启停与升级 |
-| **Claude Code / Cursor / 通用** | `~/.agents/skills/ipinfo/`（复制 `skills/ipinfo/` 内容） | 对话中直接让 Agent 用 `ipinfo` 技能深扒 IP |
-
-> **DeepSeek Harness 使用提示**：
-> - 若通过 **插件页（Git 仓库）** 安装，建议不要同时在 `~/.dsh/skills/ipinfo/` 保留本地副本，以免你在插件页关闭插件时本地副本继续生效。
-> - 脚本需要调用本机 Python 3 访问公开 RDAP / WHOIS / DoH / BGP 接口，请确保当前 DSH Profile 开启了终端命令工具且允许联网。
-> - 若在 DSH 中使用纯文本模型且未安装视觉插件（如 ModLens），直接粘贴 IP 文本查询即可。
+| Antigravity 插件 | `~/.gemini/config/plugins/ip-forensics/` | `/ipinfo <IP>` |
+| OpenAI Codex | `~/.codex/skills/ipinfo/` | `$ipinfo <IP>` |
+| DeepSeek Harness 本地 Skill | `~/.dsh/skills/ipinfo/` | `/ipinfo <IP>` |
+| 通用 Agent Skills | `~/.agents/skills/ipinfo/` | 要求 Agent 使用 `ipinfo` 核查 IP |
 
 ---
 
-## 独立命令行用法（不依赖任何 AI 客户端）
+## 离线自动化测试与许可
 
 ```bash
-# 快速排查单个或多个 IP
-python skills/ipinfo/scripts/ip_forensics.py <IP1> <IP2>
-
-# 深度模式（含全 /24 PTR 切片 + 同 /28 窗口 Shodan 与邻居对比）
-python skills/ipinfo/scripts/ip_forensics.py <IP> --deep
-
-# 导出完整 JSON 报告
-python skills/ipinfo/scripts/ip_forensics.py <IP> --deep --json report.json
+python -m unittest discover -s tests -v
 ```
 
-> 仅使用公开注册表、DNS、BGP 与被动威胁情报源，不进行任何主动端口扫描或侵入式探测。
+全部单元测试纯离线运行（零实时网络请求），覆盖 10 区 DNSBL/FCrDNS、`/24` 切片与主机类型分类、PeeringDB 双向冲突、ASN-RDAP 机构一致性、Fake-IP RWHOIS、双轴判读、多格式导出安全与离线评测工具。
 
----
-
-## 开源协议
-
-本项目基于 [GPL-3.0 License](./LICENSE) 开源。
+本项目采用 [GPL-3.0](./LICENSE) 开源许可。

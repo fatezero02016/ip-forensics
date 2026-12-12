@@ -1,7 +1,7 @@
 {
   "name": "ip-forensics",
-  "version": "1.4.0",
-  "description": "Global passive OSINT IPv4 forensics & purity auditing skill across all 5 RIRs and 9 NIRs, BGP/RPKI history, DoH DNSBLs, /24 PTR slicing, and Shodan.",
+  "version": "1.5.0",
+  "description": "Global 5-layer passive OSINT & dual-axis IP forensics (RIR/NIR/RWHOIS, BGP/PeeringDB/RPKI, FCrDNS, 10-zone DoH DNSBL, /24 PTR geometry & host-type profiling, IPv6 basic mode, and batch exports).",
   "license": "GPL-3.0",
   "type": "module",
   "main": "./dsh/index.mjs",

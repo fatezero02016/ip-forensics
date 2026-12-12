@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "IP Forensics",
-    "description": "Global passive OSINT IPv4 forensics & purity auditing skill across all 5 RIRs and 9 NIRs, BGP/RPKI history, DoH DNSBLs, /24 PTR slicing, and Shodan."
+    "description": "Global 5-layer passive OSINT & dual-axis IP forensics for IPv4 (RIR/NIR/RWHOIS, BGP/PeeringDB, FCrDNS, 10-zone DoH DNSBL, /24 PTR profiling) plus IPv6 basic checks and batch exports."
   }
 }

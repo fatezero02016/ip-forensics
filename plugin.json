@@ -1,8 +1,8 @@
 {
   "name": "ip-forensics",
   "displayName": "IP Forensics",
-  "description": "全球通用深度被动 IPv4 溯源与纯净度审计：先识别地区与 RIR，精准路由全球 5 大 RIR + 9 个国家级注册机构 (NIR) 及 RWHOIS、BGP/RPKI 历史、/24 PTR 切片、Shodan 同段画像与多源风控库。",
-  "version": "1.4.0",
+  "description": "全球五层被动 OSINT 与双轴 IP 取证工具：独立评估 IPv4 网络血统（5 RIR/9 NIR/RWHOIS/PeeringDB/FCrDNS/全段PTR）与使用风险（10区DoH DNSBL/全球信誉/出海共享遥测），支持 IPv6 基础核查、批量对比与多格式报告导出。",
+  "version": "1.5.0",
   "author": {
     "name": "fatezero02016",
     "url": "https://github.com/fatezero02016"
@@ -11,8 +11,8 @@
   "repository": "https://github.com/fatezero02016/ip-forensics",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
-    "帮我深扒这个 IP 是不是真原生家宽还是机房假双 ISP",
-    "批量排查这些静态 ISP 代理的真实底细和风控状态",
-    "核实这份第三方 IP 检测报告并补全 /24 切片与同段共享深挖"
+    "帮我深度核查这个 IP 是不是真原生住宅家宽，排查 PeeringDB、RWHOIS 和同段 /24 特征。",
+    "用对比表横向评估这批 IP 的网络血统与风险，校验是否符合卖家宣称的 US 地区，并导出 HTML 和 CSV。",
+    "复核这份第三方 IP 检测截图，列出已证实、存疑冲突和未覆盖的证据缺口。"
   ]
 }
