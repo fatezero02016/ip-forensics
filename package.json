@@ -1,0 +1,46 @@
+{
+  "name": "ip-forensics",
+  "version": "1.4.0",
+  "description": "Global passive OSINT IPv4 forensics & purity auditing skill across all 5 RIRs and 9 NIRs, BGP/RPKI history, DoH DNSBLs, /24 PTR slicing, and Shodan.",
+  "license": "GPL-3.0",
+  "type": "module",
+  "main": "./dsh/index.mjs",
+  "icon": "./assets/logo.svg",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/fatezero02016/ip-forensics.git"
+  },
+  "homepage": "https://github.com/fatezero02016/ip-forensics",
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "dsh-bundle",
+    "ip-forensics",
+    "ipinfo",
+    "osint",
+    "skills"
+  ],
+  "exports": {
+    ".": "./dsh/index.mjs",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./assets/logo.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dsh",
+    "locale",
+    "assets",
+    "skills",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

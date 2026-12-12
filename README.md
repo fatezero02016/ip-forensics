@@ -1,6 +1,6 @@
 # IP Forensics (`$ipinfo`) — 深度 IPv4 真实性溯源插件 / Skill
 
-一套开箱即用、零第三方依赖（仅需 Python 3）的被动 OSINT IP 溯源工具，同时支持 **Antigravity 插件**、**OpenAI Codex (`$ipinfo`)**、**DeepSeek Harness (`dsh` / `/ipinfo`)**、**Claude Code / Cursor 等通用 Agent Skills** 以及 **独立命令行**。
+一套开箱即用、零第三方依赖（仅需 Python 3）的被动 OSINT IP 溯源工具，同时支持 **DeepSeek Harness 原生插件（Git 仓库一键装）**、**Antigravity 插件**、**OpenAI Codex (`$ipinfo`)**、**Claude Code / Cursor 等通用 Agent Skills** 以及 **独立命令行**。
 
 ## 核心能力
 
@@ -23,7 +23,26 @@
 
 ## 一键安装
 
-从 GitHub 克隆仓库，或前往 [Releases](https://github.com/fatezero02016/ip-forensics/releases) 下载 `ip-forensics-v1.3.0.zip` 并解压，然后进入 `ip-forensics` 目录运行对应平台的安装脚本：
+### DeepSeek Harness (`dsh`) 原生插件（最简，推荐）
+
+本仓库已内置 DeepSeek Harness 原生组合包声明（`package.json` `dsh.bundle` + `cordis.patch.yml` + 零 npm 依赖 Cordis 技能提供器），支持直接从 GitHub 安装与启停管理：
+
+- **桌面端 / Web UI**：打开 **插件 → 添加插件 → Git 仓库**，直接输入：
+  ```text
+  https://github.com/fatezero02016/ip-forensics
+  ```
+- **命令行 CLI**：
+  ```bash
+  dsh plugin add https://github.com/fatezero02016/ip-forensics
+  ```
+
+安装完成后即可在插件列表看到图标与中英文说明，并在对话中输入 **`/ipinfo <IP>`** 或直接发送 IP 触发。
+
+---
+
+### 脚本一键安装（Antigravity / Codex / 本地 DSH Skill / 通用 Agent）
+
+从 GitHub 克隆仓库，或前往 [Releases](https://github.com/fatezero02016/ip-forensics/releases) 下载 `ip-forensics-v1.4.0.zip` 并解压，然后进入 `ip-forensics` 目录运行对应平台的安装脚本：
 
 ```bash
 git clone https://github.com/fatezero02016/ip-forensics.git
@@ -60,11 +79,11 @@ chmod +x ./install.sh
 | :--- | :--- | :--- |
 | **Antigravity（插件）** | `~/.gemini/config/plugins/ip-forensics/`（复制整个文件夹） | 在「自定义扩展 → 插件」中可见，对话中直接发 IP 或 `/ipinfo <IP>` |
 | **OpenAI Codex** | `~/.codex/skills/ipinfo/`（复制 `skills/ipinfo/` 内容） | 重启/新开对话后输入 **`$ipinfo <IP>`** |
-| **DeepSeek Harness (`dsh`)** | `~/.dsh/skills/ipinfo/`（或 `$DSH_HOME/skills/ipinfo/`，复制 `skills/ipinfo/` 内容） | 原生热加载（无需重启），对话中输入 **`/ipinfo <IP>`** 或直接发 IP 即可触发 |
+| **DeepSeek Harness (`dsh`)** | **方式 A（推荐）**：插件页直接填 `https://github.com/fatezero02016/ip-forensics`<br>**方式 B（本地 Skill）**：`~/.dsh/skills/ipinfo/`（复制 `skills/ipinfo/` 内容） | 对话中输入 **`/ipinfo <IP>`** 或直接发 IP 即可触发；插件方式支持在 UI 一键启停与升级 |
 | **Claude Code / Cursor / 通用** | `~/.agents/skills/ipinfo/`（复制 `skills/ipinfo/` 内容） | 对话中直接让 Agent 用 `ipinfo` 技能深扒 IP |
 
 > **DeepSeek Harness 使用提示**：
-> - 推荐使用专属路径 `~/.dsh/skills/ipinfo/`（由 `@deepseek-ai/dsh-skill-filesystem` 优先发现并热加载），避免在同时使用 Antigravity 插件时与 `~/.agents/skills/` 产生重复加载。
+> - 若通过 **插件页（Git 仓库）** 安装，建议不要同时在 `~/.dsh/skills/ipinfo/` 保留本地副本，以免你在插件页关闭插件时本地副本继续生效。
 > - 脚本需要调用本机 Python 3 访问公开 RDAP / WHOIS / DoH / BGP 接口，请确保当前 DSH Profile 开启了终端命令工具且允许联网。
 > - 若在 DSH 中使用纯文本模型且未安装视觉插件（如 ModLens），直接粘贴 IP 文本查询即可。
 

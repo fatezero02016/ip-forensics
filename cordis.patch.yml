@@ -1,0 +1,5 @@
+# DeepSeek Harness (dsh) bundle patch for IP Forensics
+# Registers the bundled `ipinfo` skill provider into `ctx.skills`.
+- insert:
+    - id: skill-ip-forensics
+      name: ip-forensics
