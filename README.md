@@ -23,7 +23,23 @@
 
 ## 一键安装
 
-### DeepSeek Harness (`dsh`) 原生插件（最简，推荐）
+### 方式 1：复制给你的 AI Agent 自动安装（全平台通用，最省事）
+
+直接复制下面这段话，发给你正在使用的任意 AI Agent（**Antigravity / OpenAI Codex / DeepSeek Harness / Claude Code / Cursor** 等），它会自动识别当前客户端与系统并完成安装与验证：
+
+```text
+请帮我从 GitHub 仓库 https://github.com/fatezero02016/ip-forensics 自动安装 IP Forensics（ipinfo）技能/插件：
+1. 自动识别你当前运行的客户端类型和操作系统（Windows / macOS / Linux）；
+2. 若当前是 DeepSeek Harness (dsh)，优先通过原生插件安装（dsh plugin add https://github.com/fatezero02016/ip-forensics），不可用时再退回安装脚本（-Target dsh / --target dsh）；
+3. 若当前是 Antigravity、OpenAI Codex、Claude Code / Cursor 或其他 Agent，先将仓库克隆到临时目录（若无 git 则下载最新 Release 压缩包），然后运行对应平台的安装脚本：Windows 用 install.ps1（-Target antigravity | codex | dsh | universal），macOS/Linux 用 install.sh（--target antigravity | codex | dsh | universal），也可直接把 skills/ipinfo/ 复制到你自己的原生 skills 目录；
+4. 安装完成后清理临时目录，检查本机 Python 3 是否可用，并对安装好的 scripts/ip_forensics.py 执行一次离线冒烟测试（参数传 192.168.1.1），最后告诉我安装路径与调用命令。
+```
+
+> 提示：如果你想一次性装到本机所有已装客户端（Antigravity + Codex + DeepSeek Harness），发给 Agent 时顺手加一句「请使用 `-Target all` / `--target all` 安装到全部支持的客户端」即可。
+
+---
+
+### 方式 2：DeepSeek Harness (`dsh`) 原生插件安装
 
 本仓库已内置 DeepSeek Harness 原生组合包声明（`package.json` `dsh.bundle` + `cordis.patch.yml` + 零 npm 依赖 Cordis 技能提供器），支持直接从 GitHub 安装与启停管理：
 
@@ -40,7 +56,7 @@
 
 ---
 
-### 脚本一键安装（Antigravity / Codex / 本地 DSH Skill / 通用 Agent）
+### 方式 3：手动运行安装脚本（Antigravity / Codex / 本地 DSH Skill / 通用 Agent）
 
 从 GitHub 克隆仓库，或前往 [Releases](https://github.com/fatezero02016/ip-forensics/releases) 下载 `ip-forensics-v1.4.0.zip` 并解压，然后进入 `ip-forensics` 目录运行对应平台的安装脚本：
 
