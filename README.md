@@ -1,6 +1,6 @@
 # IP Forensics (`$ipinfo`) — 深度 IPv4 真实性溯源插件 / Skill
 
-一套开箱即用、零第三方依赖（仅需 Python 3）的被动 OSINT IP 溯源工具，同时支持 **Antigravity 插件**、**OpenAI Codex (`$ipinfo`)**、**Claude Code / Cursor 等通用 Agent Skills** 以及 **独立命令行**。
+一套开箱即用、零第三方依赖（仅需 Python 3）的被动 OSINT IP 溯源工具，同时支持 **Antigravity 插件**、**OpenAI Codex (`$ipinfo`)**、**DeepSeek Harness (`dsh` / `/ipinfo`)**、**Claude Code / Cursor 等通用 Agent Skills** 以及 **独立命令行**。
 
 ## 核心能力
 
@@ -23,7 +23,7 @@
 
 ## 一键安装
 
-从 GitHub 克隆仓库，或前往 [Releases](https://github.com/fatezero02016/ip-forensics/releases) 下载 `ip-forensics-v1.2.1.zip` 并解压，然后进入 `ip-forensics` 目录运行对应平台的安装脚本：
+从 GitHub 克隆仓库，或前往 [Releases](https://github.com/fatezero02016/ip-forensics/releases) 下载 `ip-forensics-v1.3.0.zip` 并解压，然后进入 `ip-forensics` 目录运行对应平台的安装脚本：
 
 ```bash
 git clone https://github.com/fatezero02016/ip-forensics.git
@@ -33,13 +33,14 @@ cd ip-forensics
 ### Windows（PowerShell）
 
 ```powershell
-# 交互式选择安装目标（Antigravity / Codex / 通用 Agent / 全部）
+# 交互式选择安装目标（Antigravity / Codex / DeepSeek Harness / 通用 Agent / 全部）
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 # 或直接指定安装目标
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Target all
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Target antigravity
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Target codex
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Target dsh          # 或 deepseek
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Target universal
 ```
 
@@ -48,7 +49,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Target universal
 ```bash
 chmod +x ./install.sh
 ./install.sh                # 交互式选择
-./install.sh --target all   # 可选: antigravity | codex | universal | all
+./install.sh --target all   # 可选: antigravity | codex | dsh | deepseek | universal | all
 ```
 
 ---
@@ -57,9 +58,15 @@ chmod +x ./install.sh
 
 | 平台 | 安装目标路径 | 调用方式 |
 | :--- | :--- | :--- |
-| **Antigravity（插件）** | `~/.gemini/config/plugins/ip-forensics/`（复制整个文件夹） | 在「自定义扩展 → 插件」中可见，对话中直接发 IP 即可触发 |
+| **Antigravity（插件）** | `~/.gemini/config/plugins/ip-forensics/`（复制整个文件夹） | 在「自定义扩展 → 插件」中可见，对话中直接发 IP 或 `/ipinfo <IP>` |
 | **OpenAI Codex** | `~/.codex/skills/ipinfo/`（复制 `skills/ipinfo/` 内容） | 重启/新开对话后输入 **`$ipinfo <IP>`** |
+| **DeepSeek Harness (`dsh`)** | `~/.dsh/skills/ipinfo/`（或 `$DSH_HOME/skills/ipinfo/`，复制 `skills/ipinfo/` 内容） | 原生热加载（无需重启），对话中输入 **`/ipinfo <IP>`** 或直接发 IP 即可触发 |
 | **Claude Code / Cursor / 通用** | `~/.agents/skills/ipinfo/`（复制 `skills/ipinfo/` 内容） | 对话中直接让 Agent 用 `ipinfo` 技能深扒 IP |
+
+> **DeepSeek Harness 使用提示**：
+> - 推荐使用专属路径 `~/.dsh/skills/ipinfo/`（由 `@deepseek-ai/dsh-skill-filesystem` 优先发现并热加载），避免在同时使用 Antigravity 插件时与 `~/.agents/skills/` 产生重复加载。
+> - 脚本需要调用本机 Python 3 访问公开 RDAP / WHOIS / DoH / BGP 接口，请确保当前 DSH Profile 开启了终端命令工具且允许联网。
+> - 若在 DSH 中使用纯文本模型且未安装视觉插件（如 ModLens），直接粘贴 IP 文本查询即可。
 
 ---
 
