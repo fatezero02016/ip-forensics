@@ -371,6 +371,85 @@ class VerdictEngineTests(unittest.TestCase):
         self.assertTrue(shell["lineage"]["archetype_hint"].startswith("⑥"))
         self.assertEqual(shell["risk"]["grade"], "A+")
 
+    def test_ping0_moderate_sharing_and_slash28_spike_detection(self):
+        self.assertEqual(parse_ping0_sharing("100 - 1000 (风险)"), (100, "风险"))
+        self.assertEqual(parse_ping0_sharing("1-5 (非高风险)"), (1, None))
+        self.assertEqual(parse_ping0_sharing("1-10 (极好)"), (1, None))
+
+        clean_zones = {
+            "bl.blocklist.de": {"state": "not_listed"},
+            "dnsbl.dronebl.org": {"state": "not_listed"},
+            "bl.spamcop.net": {"state": "not_listed"},
+            "psbl.surriel.com": {"state": "not_listed"},
+            "dnsbl-1.uceprotect.net": {"state": "not_listed"},
+            "all.s5h.net": {"state": "not_listed"},
+        }
+        kt = run_verdict(
+            clean_zones,
+            **PROXY_NO,
+            ping0_cn_telemetry={"shared_users": "100 - 1000 (风险)", "shared_users_min": 100, "shared_users_tier": "风险", "risk": "32%"},
+            deep_slash28_ping0_contrast={
+                "175.194.35.5": {"shared_users": "1 - 10 (极好)", "shared_users_min": 1},
+                "175.194.35.9": {"shared_users": "1 - 10 (极好)", "shared_users_min": 1},
+            },
+        )
+        self.assertEqual(kt["risk"]["label"], "存在风险信号")
+        self.assertEqual(kt["risk"]["grade"], "B")
+        self.assertTrue(any("单点可能已被用作共享节点" in s for s in kt["risk"]["reasons"]))
+
+    def test_apnic_org_fallback_and_ipv6_enriched_verdict(self):
+        # ETPI APNIC RDAP lacking registrant -> uses technical org "Eastern Telecom IP Networks" (zero false conflict).
+        etpi = run_verdict(
+            ip_rdap={
+                "handle": "49.157.47.0 - 49.157.47.255",
+                "name": "DSL-Network",
+                "entities": [{"roles": ["technical"], "fn": ["Eastern Telecom IP Networks"]}],
+            },
+            as_overview={"holder": "ETPI-IDS-AS-AP - Eastern Telecoms Phils., Inc."},
+            network_info={"asns": [9658]},
+            region_routing={"registry_country": "PH", "geo_country": "PH"},
+            ptr="155.47.157.49.dsl.static.eastern-tele.com",
+        )
+        self.assertTrue(etpi["lineage"]["meta"]["asn_rdap_org_match"])
+        self.assertFalse(any("不一致" in c for c in etpi["conflicts"]))
+
+        # China Telecom IPv6 SLAAC consumer broadband -> A+ lineage (中), AI geo note for CN, risk 未评估.
+        ct6 = run_verdict(
+            ip_version=6,
+            ip_rdap={"handle": "240e:300::/24", "name": "CT-IPV6-BROADBAND-ADDRESS"},
+            rir_whois={"records": ["descr: Chinatelecom IPv6 address for fixed broadband"]},
+            as_overview={"holder": "CHINANET-BACKBONE No.31,Jin-rong Street"},
+            network_info={"asns": [4134]},
+            peeringdb={"info_type": "Cable/DSL/ISP", "ix_count": 5, "fac_count": 10},
+            region_routing={"registry_country": "CN", "geo_country": None},
+            ipv6_profile={"prefix64": "240e:386:db94:1200::/64", "iid_kind": "randomized_slaac", "summary": "随机化 64 位接口标识"},
+            source_status={"ptr": {"state": "empty"}},
+            ip_api={"proxy": False, "hosting": False, "mobile": False},
+        )
+        self.assertEqual(ct6["lineage"]["label"], "疑似宽带接入")
+        self.assertEqual(ct6["lineage"]["confidence"], "中")
+        self.assertEqual(ct6["lineage"]["grade"], "A+")
+        self.assertTrue(ct6["lineage"]["meta"]["asn_rdap_org_match"])
+        self.assertTrue(any("AI 平台" in s for s in ct6["lineage"]["reasons"]))
+        self.assertEqual(ct6["risk"]["label"], "未评估")
+
+        # IPv6 with explicit proxycheck proxy=yes surfaces risk signal.
+        v6_proxy = run_verdict(ip_version=6, proxycheck={"proxy": "yes", "type": "VPN"})
+        self.assertEqual(v6_proxy["risk"]["label"], "存在风险信号")
+        self.assertEqual(v6_proxy["risk"]["grade"], "B")
+
+        # Global cloud/Anycast (Google AS15169) with geo country_mismatch must stay C cloud/DC, NEVER ⑥ D shell ASN.
+        g_anycast = run_verdict(
+            ip_version=6,
+            ip_rdap={"handle": "NET6-GOGL", "name": "GOOGLE-IPV6", "entities": [{"roles": ["registrant"], "fn": ["Google LLC"]}]},
+            as_overview={"holder": "GOOGLE - Google LLC"},
+            network_info={"asns": [15169]},
+            region_routing={"registry_country": "US", "geo_country": "CA", "country_mismatch": True},
+            peeringdb={"info_type": "Content", "ix_count": 152, "fac_count": 135},
+        )
+        self.assertEqual(g_anycast["lineage"]["grade"], "C")
+        self.assertEqual(g_anycast["lineage"]["archetype_hint"], "机房 / 数据中心 / 云基础设施")
+
 
 if __name__ == "__main__":
     unittest.main()

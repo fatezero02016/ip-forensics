@@ -10,7 +10,7 @@ description: >-
   适用于核查真假住宅/家宽、移动漫游、双 ISP、壳子 ASN、机房托管、机场共享和 IP 纯净度。
 ---
 
-# IP Forensics (`$ipinfo`) · v1.5.0
+# IP Forensics (`$ipinfo`) · v1.5.1
 
 Evaluate an IP address's **network lineage (网络血统 / 归属)** and **operational
 risk (使用风险 / 纯净度)** independently using a **5-layer passive OSINT
@@ -106,8 +106,12 @@ python scripts/ip_forensics.py IP1 IP2 --table --json report.json --markdown rep
   multi-source corroborated in-market consumer carrier or cloud lineage with
   zero conflicts/gaps and verified org consistency — never proving physical
   exclusivity or platform acceptance).
-- **IPv6 Basic Mode**: RDAP (with `registrant` vCard country fallback), DoH PTR
-  + FCrDNS, and RIPEstat routing/transfer records (`risk` marked `未评估 (不适用)`).
+- **IPv6 Enriched Mode**: RDAP (with `whois.iana.org` fallback and `registrant`
+  vCard country fallback), authoritative RIR WHOIS, RIPEstat `as-overview` /
+  `rpki` / routing & transfer history, `PeeringDB`, IPv6-capable `ip-api` /
+  `ipinfo` / `proxycheck`, DoH PTR + FCrDNS, and 64-bit IID structure profiling
+  (`randomized_slaac` vs `eui64` vs `low_static`); IPv4 DNSBL & `/24` sweeps are
+  skipped honestly (`risk` stays `未评估 (不适用)` unless an IPv6 proxy feed flags).
 
 ---
 

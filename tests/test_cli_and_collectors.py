@@ -333,6 +333,50 @@ class CollectorAndCliTests(unittest.TestCase):
         self.assertEqual(r["verdict"]["lineage"]["label"], "疑似机房或托管")
         self.assertEqual(r["verdict"]["risk"]["label"], "未评估")
 
+    def test_ipv6_iana_fallback_and_enriched_collection(self):
+        v6_cn = "240e:386:db94:1200:947e:8e5b:cc6d:a778"
+
+        def reply(url, *args, **kw):
+            if "rdap.org" in url:
+                return {"_status": -1, "error": "ERROR: timed out"}
+            if "rdap.apnic.net/ip/" in url:
+                return {
+                    "_final_url": url,
+                    "handle": "240e:300::/24",
+                    "name": "CT-IPV6-BROADBAND-ADDRESS",
+                    "country": "CN",
+                }
+            if "network-info" in url:
+                return {"data": {"prefix": "240e:380::/29", "asns": [4134]}}
+            if "as-overview" in url:
+                return {"data": {"holder": "CHINANET-BACKBONE No.31,Jin-rong Street", "block": {"desc": "Assigned by APNIC"}}}
+            if "peeringdb.com" in url:
+                return {"data": [{"asn": 4134, "name": "China Telecom", "info_type": "Cable/DSL/ISP", "ix_count": 5, "fac_count": 10}]}
+            if "ip-api.com" in url:
+                return {"status": "success", "query": v6_cn, "countryCode": "CN", "as": "AS4134 CHINANET", "mobile": False, "proxy": False, "hosting": False}
+            if "dns.google/resolve" in url and "type=PTR" in url:
+                return {"Status": 3}
+            return {"error": "timeout"}
+
+        def fake_whois(host, port, query, **kw):
+            if host == "whois.iana.org":
+                return "whois:        whois.apnic.net\n", None
+            if host == "whois.apnic.net":
+                return "inet6num: 240e:300::/24\ndescr: Chinatelecom IPv6 address for fixed broadband\ncountry: CN\n", None
+            return "ERROR: timeout", None
+
+        self.fetch.side_effect = reply
+        self.whois.side_effect = fake_whois
+        r = app.inspect_ip(v6_cn, deep=True)
+        self.assertEqual(r["region_routing"]["ip_rir"], "APNIC")
+        self.assertEqual(r["region_routing"]["registry_country"], "CN")
+        self.assertEqual(r["region_routing"]["geo_country"], "CN")
+        self.assertEqual(r["ipv6_profile"]["iid_kind"], "randomized_slaac")
+        self.assertEqual(r["verdict"]["lineage"]["label"], "疑似宽带接入")
+        self.assertEqual(r["verdict"]["lineage"]["confidence"], "中")
+        self.assertEqual(r["verdict"]["lineage"]["grade"], "A+")
+        self.assertEqual(r["verdict"]["risk"]["label"], "未评估")
+
     def test_collect_deep_with_slicing_neighborhood_and_dead_zone(self):
         r = {"ip": "192.0.2.17", "ip_version": 4, "source_status": {}, "rwhois_referral": None}
 

@@ -12,6 +12,7 @@ from dns_checks import (
     classify_ptr_host,
     detect_subnet_slicing,
     parse_doh_ptr_payload,
+    profile_ipv6_address,
     ptr_base_domain,
     summarize_dnsbl,
     summarize_slash24_ptrs,
@@ -173,7 +174,17 @@ class DnsChecksTests(unittest.TestCase):
         self.assertEqual(lookup_carrier_policy(["21928"], "JP")["status"], "out_of_market_carrier")
         self.assertEqual(lookup_carrier_policy(["7922"], "US")["status"], "in_market_consumer_fixed")
         self.assertEqual(lookup_carrier_policy(["15169"], "US")["status"], "cloud_datacenter")
+        self.assertEqual(lookup_carrier_policy(["4134"], "CN")["status"], "in_market_mixed_telecom")
+        self.assertEqual(lookup_carrier_policy(["9658"], "PH")["status"], "in_market_mixed_telecom")
+        self.assertEqual(lookup_carrier_policy(["18403"], "VN")["status"], "in_market_mixed_telecom")
         self.assertIsNone(lookup_carrier_policy(["64500"], "US"))
+
+    def test_profile_ipv6_address_iid_kinds(self):
+        self.assertEqual(profile_ipv6_address("240e:386:db94:1200:947e:8e5b:cc6d:a778")["iid_kind"], "randomized_slaac")
+        self.assertEqual(profile_ipv6_address("2001:db8::21a:2bff:fe3c:4d5e")["iid_kind"], "eui64")
+        self.assertEqual(profile_ipv6_address("2001:4860:4860::8888")["iid_kind"], "low_static")
+        self.assertEqual(profile_ipv6_address("2001:db8::")["iid_kind"], "subnet_router_anycast")
+        self.assertEqual(profile_ipv6_address("1.1.1.1"), {})
 
 
 if __name__ == "__main__":

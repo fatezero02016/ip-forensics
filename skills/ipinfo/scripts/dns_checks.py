@@ -439,3 +439,32 @@ def summarize_slash24_ptrs(
         "custom_ptrs": custom_ptrs[:40],
         "custom_ptr_total": len(custom_ptrs),
     }
+
+
+def profile_ipv6_address(ip: str) -> Dict[str, Any]:
+    """Classify the 64-bit IPv6 interface identifier (IID) structure strictly offline."""
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return {}
+    if addr.version != 6:
+        return {}
+    raw = int(addr)
+    iid = raw & ((1 << 64) - 1)
+    prefix64 = str(ipaddress.IPv6Network(f"{addr}/64", strict=False))
+    if iid == 0:
+        kind = "subnet_router_anycast"
+        desc = "全零接口标识（::0 子网路由器任播地址）"
+    elif iid <= 0xFFFF:
+        kind = "low_static"
+        desc = "低位手工静态后缀（常见于服务器、网关或机房 VPS 配置）"
+    elif ((iid >> 24) & 0xFFFF) == 0xFFFE:
+        kind = "eui64"
+        desc = "EUI-64 硬件 MAC 派生后缀（含 ff:fe，常见于路由器或固定终端）"
+    elif (iid & 0xFFFFFFFF00000000) == 0 and (iid & 0xFFFFFFFF) <= 0xFFFFFF:
+        kind = "low_static"
+        desc = "低位静态接口标识（常见于固定配置主机）"
+    else:
+        kind = "randomized_slaac"
+        desc = "随机化 64 位接口标识（典型客户端 SLAAC 隐私扩展临时地址或 DHCPv6 分配）"
+    return {"prefix64": prefix64, "iid_kind": kind, "summary": desc}

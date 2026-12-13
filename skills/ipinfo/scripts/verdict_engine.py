@@ -120,7 +120,10 @@ def parse_ping0_sharing(shared_text: str) -> Tuple[Optional[int], Optional[str]]
     tier: Optional[str] = None
     paren_body = re.split(r"[)\）]", tail, maxsplit=1)[0] if m_split else ""
     if paren_body:
-        m_tier = re.search(r"(?<![非无不])(?<!不是)(?<!未见)(极度风险|高风险|中风险|低风险|极低风险)", paren_body)
+        m_tier = re.search(
+            r"(?<![非无不])(?<!不是)(?<!未见)(极度风险|高风险|中风险|低风险|极低风险|(?<![极高中低度])风险)",
+            paren_body,
+        )
         if m_tier:
             tier = m_tier.group(1)
     return min_users, tier
@@ -164,19 +167,30 @@ def _match_text_classes(text: str) -> Set[str]:
     return out
 
 
-def _rdap_org_names(rdap: dict) -> List[str]:
-    """Extract registrant org names (prefer role=registrant, then APNIC/RIPE remarks)."""
+_GENERIC_CONTACT_RE = re.compile(
+    r"^(?:ip\s*manager|hostmaster|postmaster|noc|abuse|admin|administrator|network\s*operations?|"
+    r"technical\s*contact|example\s*person|irt-[a-z0-9-]+)$",
+    re.I,
+)
+
+
+def _rdap_org_names(rdap: dict, whois_records: Optional[List[str]] = None) -> List[str]:
+    """Extract registrant org names (registrant -> remarks -> WHOIS descr/OrgName -> org-like tech/admin)."""
     registrants: List[str] = []
+    tech_admin: List[str] = []
     entities = rdap.get("entities")
     if isinstance(entities, list):
         for ent in entities:
             if not isinstance(ent, dict):
                 continue
             roles = {str(x).lower() for x in (ent.get("roles") or []) if isinstance(x, str)}
+            fns = [fn.strip() for fn in (ent.get("fn") or []) if isinstance(fn, str) and fn.strip()]
             if "registrant" in roles or not roles:
-                for fn in ent.get("fn") or []:
-                    if isinstance(fn, str) and fn.strip():
-                        registrants.append(fn.strip())
+                registrants.extend(fns)
+            elif roles & {"administrative", "technical"}:
+                for fn in fns:
+                    if not _GENERIC_CONTACT_RE.match(fn):
+                        tech_admin.append(fn)
     if registrants:
         return registrants
     fallback: List[str] = []
@@ -187,7 +201,22 @@ def _rdap_org_names(rdap: dict) -> List[str]:
                     fallback.append(line.strip())
         elif isinstance(remark, str) and remark.strip():
             fallback.append(remark.strip())
-    return fallback
+    if isinstance(whois_records, list):
+        for ln in whois_records:
+            if isinstance(ln, str) and re.match(r"^(?:descr|OrgName|org-name|Organization|owner):", ln, re.I):
+                val = ln.split(":", 1)[1].strip()
+                if val:
+                    fallback.append(val)
+    if fallback:
+        return fallback
+    # Final fallback for APNIC records lacking registrant/remarks (e.g. "Eastern Telecom IP Networks").
+    return [
+        fn for fn in tech_admin
+        if any(w in fn.lower() for w in (
+            "telecom", "network", "communications", "internet", "cable", "mobile",
+            "wireless", "broadband", "chinanet", "kornet", "unicom", "corp", "ltd", "inc", "llc",
+        ))
+    ]
 
 
 def _rdap_text(rdap: dict) -> str:
@@ -254,8 +283,15 @@ def _evaluate_lineage(r: dict, conflicts: List[str], gaps: List[str], signals: d
     # PHASE 1: Collect ALL primary evidence independently (zero cross-order deps)
     # =====================================================================
     rdap = _record(r, "ip_rdap")
+    rir_whois = _record(r, "rir_whois")
+    whois_recs = rir_whois.get("records") if isinstance(rir_whois.get("records"), list) else []
     direct_rdap_text = _rdap_text(rdap)
-    rdap_orgs = _rdap_org_names(rdap)
+    rdap_orgs = _rdap_org_names(rdap, whois_recs)
+    whois_descr_text = " ".join(
+        ln.split(":", 1)[1].strip()
+        for ln in whois_recs
+        if isinstance(ln, str) and re.match(r"^(?:descr|netname|OrgName|org-name):", ln, re.I)
+    )
 
     parent_parts: List[str] = []
     if _status_state(r, "rdap_parents", "ok") in ("ok", "partial"):
@@ -314,9 +350,10 @@ def _evaluate_lineage(r: dict, conflicts: List[str], gaps: List[str], signals: d
                 f"与当前地区 {effective_cc} 不符，不视为当地自营家宽"
             )
 
-    # Direct RDAP, ASN holder, RWHOIS text matching
+    # Direct RDAP, WHOIS, ASN holder, RWHOIS text matching
     for source, text in (
         ("RDAP", direct_rdap_text),
+        ("WHOIS", whois_descr_text),
         ("ASN", as_holder),
         ("RWHOIS", rwhois_raw),
     ):
@@ -501,9 +538,13 @@ def _evaluate_lineage(r: dict, conflicts: List[str], gaps: List[str], signals: d
         elif reg_cc == claimed or geo_cc == claimed:
             reasons.append(f"注册/定位与宣称地区 {claimed} 一致")
 
-    geo_cc = rr.get("geo_country")
-    if isinstance(geo_cc, str) and geo_cc in AI_GEO_RESTRICTED_COUNTRIES:
-        reasons.append(f"当前定位地区 {geo_cc} 属于主流海外 AI 平台常见区域受限地区，与 IP 纯净度无关")
+    ipv6_prof = _record(r, "ipv6_profile")
+    if ipv6_prof.get("summary"):
+        reasons.append("IPv6 接口标识特征：{}".format(ipv6_prof["summary"]))
+
+    ai_cc = rr.get("geo_country") or rr.get("registry_country")
+    if isinstance(ai_cc, str) and ai_cc in AI_GEO_RESTRICTED_COUNTRIES:
+        reasons.append(f"当前地区 {ai_cc} 属于主流海外 AI 平台常见区域受限地区，与 IP 纯净度无关")
 
     if len(net_asns) > 1:
         conflicts.append("同时观测到多个起源 ASN，单一 ASN 详情不能代表全部起源")
@@ -559,6 +600,10 @@ def _evaluate_lineage(r: dict, conflicts: List[str], gaps: List[str], signals: d
                 g in ("无法确定目标 PTR", "同 /24 反向解析区无响应，已提前中止全段扫描") or g.startswith("同段有 ")
                 for g in gaps
             )
+        elif label == "疑似宽带接入" and r.get("ip_version") == 6 and ptr_state == "empty":
+            # Consumer IPv6 SLAAC/DHCPv6-PD addresses normally have no PTR record.
+            effective_gaps = [g for g in gaps if g != "反向查询未返回 PTR 记录"]
+            has_unverified_ptr_gap = False
         else:
             effective_gaps = gaps
             has_unverified_ptr_gap = False
@@ -603,10 +648,15 @@ def _evaluate_lineage(r: dict, conflicts: List[str], gaps: List[str], signals: d
 
         out = _axis(label, conf, reasons)
         if label == "疑似机房或托管":
-            if rr.get("rir_mismatch") or meta.get("peeringdb_spoof_suspected") or rr.get("country_mismatch"):
+            is_known_cloud = bool(
+                kb_match and kb_match["status"] == "cloud_datacenter" and org_consistent is not False
+            )
+            if not is_known_cloud and (
+                rr.get("rir_mismatch") or meta.get("peeringdb_spoof_suspected") or rr.get("country_mismatch")
+            ):
                 out["archetype_hint"] = "⑥ 精装壳子 ASN / 跨区洗白假双 ISP"
                 out["grade"], out["grade_label"] = "D", "D（精装壳子 ASN / 跨区洗白假双 ISP）"
-            elif is_wholesale or has_lease_tag or org_consistent is False:
+            elif not is_known_cloud and (is_wholesale or has_lease_tag or org_consistent is False):
                 out["archetype_hint"] = "⑤ 骨干/机房转租静态 ISP"
                 out["grade"], out["grade_label"] = "C", "C（骨干/机房转租静态 ISP）"
             else:
@@ -643,6 +693,12 @@ def _evaluate_lineage(r: dict, conflicts: List[str], gaps: List[str], signals: d
                     out["grade"], out["grade_label"] = "A", "A（原生消费宽带段）"
                 else:
                     out["grade"], out["grade_label"] = "B+", "B+（原生宽带特征，证据待补全）"
+            elif r.get("ip_version") == 6 and ipv6_prof.get("iid_kind") == "randomized_slaac" and not conflicts:
+                out["archetype_hint"] = "① 原生运营商宽带 IPv6（客户端 SLAAC 临时地址）"
+                if conf == "中":
+                    out["grade"], out["grade_label"] = "A+", "A+（纯正原生宽带 IPv6）"
+                else:
+                    out["grade"], out["grade_label"] = "A", "A（原生运营商宽带 IPv6）"
             else:
                 out["archetype_hint"] = "①/③ 原生运营商宽带接入（未区分家宽与商宽）"
                 if conf == "中":
@@ -664,7 +720,21 @@ def _evaluate_lineage(r: dict, conflicts: List[str], gaps: List[str], signals: d
 
 def _evaluate_risk(r: dict, conflicts: List[str], gaps: List[str], signals: dict) -> Dict[str, Any]:
     if r.get("ip_version") == 6:
-        out = _axis("未评估", "不适用", ["IPv6 基础模式未采集 IPv4 信誉来源"])
+        v6_reasons = ["IPv6 未执行 IPv4 DNSBL 与 /24 邻域扫描"]
+        v6_flags: List[str] = []
+        pc = _record(r, "proxycheck")
+        if str(pc.get("proxy") or "").strip().lower() == "yes":
+            v6_flags.append("proxycheck 标记代理")
+        if _record(r, "ip_api").get("proxy") is True:
+            v6_flags.append("ip-api 标记代理")
+        if v6_flags:
+            v6_reasons.append("IPv6 代理信号来自 " + "、".join(v6_flags))
+            out = _axis("存在风险信号", "低", v6_reasons)
+            out["grade"], out["grade_label"] = "B", "B（IPv6 存在单/局部代理信号，缺少 DNSBL 覆盖）"
+            return out
+        if str(pc.get("proxy") or "").strip().lower() == "no" or _record(r, "ip_api").get("proxy") is False:
+            v6_reasons.append("可用 IPv6 API（ip-api/proxycheck）未标记代理，但因缺少 IPv6 DNSBL 覆盖仍保持未评估")
+        out = _axis("未评估", "不适用", v6_reasons)
         out["grade"], out["grade_label"] = "—", "—（IPv6 未评估）"
         return out
 
@@ -771,11 +841,33 @@ def _evaluate_risk(r: dict, conflicts: List[str], gaps: List[str], signals: dict
         (type(p0_min) is int and p0_min >= 1000)
         or p0_tier in ("极度风险", "高风险")
     )
+    is_p0_mid_share = (
+        not is_p0_high_share
+        and ((type(p0_min) is int and p0_min >= 100) or p0_tier == "风险")
+    )
     if is_p0_high_share:
         flag("中文出海共享遥测", "Ping0", True)
         reasons.append("Ping0 网页遥测显示高共享等级（仅反映中文出海共享观测，无法据此确认精确人数）")
+    elif is_p0_mid_share:
+        flag("中文出海共享提示", "Ping0", True)
+        reasons.append("Ping0 网页遥测显示百人级共享风险（仅反映中文出海共享观测，无法据此确认精确人数）")
     elif p0_share:
         reasons.append("Ping0 网页含共享人数估计，无法据此确认精确人数或独享性")
+
+    # Detect single-IP sharing spike vs clean /28 neighbors (e.g. target 100+ while >=2 neighbors are 1-10)
+    p0_sibs = r.get("deep_slash28_ping0_contrast")
+    if isinstance(p0_sibs, dict) and type(p0_min) is int and p0_min >= 100:
+        clean_sibs = 0
+        for sib in p0_sibs.values():
+            if not isinstance(sib, dict):
+                continue
+            s_min = sib.get("shared_users_min")
+            if s_min is None and sib.get("shared_users"):
+                s_min, _ = parse_ping0_sharing(str(sib["shared_users"]))
+            if type(s_min) is int and s_min <= 10:
+                clean_sibs += 1
+        if clean_sibs >= 2:
+            reasons.append(f"同 /28 有 {clean_sibs} 个邻居 Ping0 共享人数均为 1-10，唯独目标 IP 达 {p0_min}+，提示单点可能已被用作共享节点")
 
     p0_risk = str(ping0.get("risk") or "")
     m_p0_pct = re.match(r"\s*(\d+)%", p0_risk)

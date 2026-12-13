@@ -1,4 +1,4 @@
-# IP Forensics（`$ipinfo`） · v1.5.0
+# IP Forensics（`$ipinfo`） · v1.5.1
 
 全球通用、零依赖（Python 3.8+ 标准库，免 API Key）的 **五层被动 OSINT 与双轴 IP 深度取证工具**。独立评估 **网络血统（Lineage）** 与 **使用风险（Risk）**，支持 IPv4 全量 5 大 RIR / 9 组 NIR 映射与深度 `/24` 网段画像、IPv6 基础注册/FCrDNS/路由转移核查、批量对比以及 Terminal / Markdown / CSV / HTML 多格式导出。
 
@@ -54,7 +54,7 @@ python skills/ipinfo/scripts/ip_forensics.py IP1 IP2 --table --json report.json 
 
 ---
 
-## v1.5.0 核心能力一览
+## v1.5.1 核心能力一览
 
 1. **地区优先的全球注册路由与严格校验**：先识别 `IP_RIR`（`rdap.org` + `whois.iana.org`）与国家，再精准路由至 5 大 RIR 及 9 组 NIR 映射（JP/KR/TW/BR 执行独立追加查询，CN/ID/VN/IN 与 MX 透明复用 APNIC/LACNIC 不虚报独立源）。严格校验 RDAP 起止范围、上级地址块包含关系与 `registrant`-only 实体回退国家；WHOIS/RWHOIS 超时或字节截断独立标记 `partial`；`rwhois://:4321` 转介采用 **DoH 优先公网校验 + 字节/总耗时上限**，在 Clash/Mihomo TUN Fake-IP（`198.18.0.0/15`）下稳定直连且防 SSRF。
 2. **国家 × ASN × 运营商角色知识库 & BGP / PeeringDB 交叉验证**：
@@ -67,8 +67,8 @@ python skills/ipinfo/scripts/ip_forensics.py IP1 IP2 --table --json report.json 
 4. **顺序无关双轴判读引擎与 `/24` 双维邻域画像**：
    - 采用两阶段顺序无关血统合成，输出独立 `verdict.lineage` 与 `verdict.risk`：兼顾直观的 **①–⑥ 现实原型归类 + `A+`–`D` 双轴评级**（血统评级 / 纯净度评级）与严谨定性置信度（`低`/`中`/`高`；`高` 置信度严格限定为多源一致验证的运营商网络归属，不代表物理独享），全 `/24` 100% 动态宽带实证自动修正单库 `Business` 误标。
    - `--deep` 同时运行 **`/29..25` 周期边界切片** 与 **`/24` 主机类型多数占比**，自动抓出“单 IP 看似家宽但整个 `/24` 多数为服务器/代理”的冲突。
-   - `CleanIP` 升级为三态解析（排除否定句与 FAQ 误报），`Ping0` 严格边界提取风控值并隔离括号内年份与“非高风险”等否定描述，避免原生移动 IP 误冲突。
-5. **IPv6 基础模式 & 离线评测**：IPv6 支持 RDAP（含 `registrant` vCard 实体国家提取）、DoH PTR + FCrDNS、RIPEstat 路由与转移史（信誉标为 `未评估 (不适用)`）。附 [离线评测工具](tools/README.md)（`tools/evaluate_lineage.py`）支持用含 `region_routing` 与 `source_status` 的脱敏真值样本评估归属准确率。
+   - `CleanIP` 升级为三态解析（排除否定句与 FAQ 误报），`Ping0` 严格边界提取风控值并隔离括号内年份与“非高风险”等否定描述，同时自动识别 `100-1000 (风险)` 百人级共享及 `--deep` 同 `/28` 邻居单点共享突变，避免原生移动 IP 误冲突。
+5. **IPv6 深度模式 & 离线评测**：IPv6 支持 RDAP（含 `whois.iana.org` 回退与 `registrant` 实体国家提取）、权威 RIR WHOIS、RIPEstat `as-overview`/RPKI/路由与转移史、PeeringDB、`ip-api`/`ipinfo`/`proxycheck`、DoH PTR + FCrDNS 以及 64 位接口标识结构画像（区分 SLAAC 隐私地址 / EUI-64 / 低位静态服务器后缀）。附 [离线评测工具](tools/README.md)（`tools/evaluate_lineage.py`）支持用含 `region_routing` 与 `source_status` 的脱敏真值样本评估归属准确率。
 
 ---
 

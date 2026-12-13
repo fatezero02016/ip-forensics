@@ -1,6 +1,6 @@
 {
   "name": "ip-forensics",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "description": "Global 5-layer passive OSINT & dual-axis IP forensics (RIR/NIR/RWHOIS, BGP/PeeringDB/RPKI, FCrDNS, 10-zone DoH DNSBL, /24 PTR geometry & host-type profiling, IPv6 basic mode, and batch exports).",
   "license": "GPL-3.0",
   "type": "module",

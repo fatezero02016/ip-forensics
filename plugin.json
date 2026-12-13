@@ -2,7 +2,7 @@
   "name": "ip-forensics",
   "displayName": "IP Forensics",
   "description": "全球五层被动 OSINT 与双轴 IP 取证工具：独立评估 IPv4 网络血统（5 RIR/9 NIR/RWHOIS/PeeringDB/FCrDNS/全段PTR）与使用风险（10区DoH DNSBL/全球信誉/出海共享遥测），支持 IPv6 基础核查、批量对比与多格式报告导出。",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "author": {
     "name": "fatezero02016",
     "url": "https://github.com/fatezero02016"

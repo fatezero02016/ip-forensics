@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""IP Forensics (v1.5.0) — Global region-first passive OSINT & dual-axis auditor.
+"""IP Forensics (v1.5.1) — Global region-first passive OSINT & dual-axis auditor.
 
 Python 3.8+, standard library only, zero required API keys.
 Supports IPv4 full 5-layer forensics (RIR/NIR/RWHOIS, BGP/RPKI/PeeringDB,
 Country x Carrier x Role KB, DoH DNSBL/PTR/FCrDNS, multi-source reputation,
-optional --deep /24 PTR geometry & neighborhood profiling) plus IPv6 basic
-registration, FCrDNS, and RIPEstat history.
+optional --deep /24 PTR geometry & neighborhood profiling) plus enriched IPv6
+registration, WHOIS, BGP/RPKI/PeeringDB, FCrDNS, and IID structure profiling.
 """
 
 import argparse
@@ -30,6 +30,7 @@ if __package__:
         DNSBLS,
         classify_dnsbl,
         parse_doh_ptr_payload,
+        profile_ipv6_address,
         summarize_dnsbl,
         summarize_slash24_ptrs,
         verify_fcrdns_payload,
@@ -51,6 +52,7 @@ else:
         DNSBLS,
         classify_dnsbl,
         parse_doh_ptr_payload,
+        profile_ipv6_address,
         summarize_dnsbl,
         summarize_slash24_ptrs,
         verify_fcrdns_payload,
@@ -68,7 +70,7 @@ else:
         parse_ping0_sharing,
     )
 
-VERSION = "1.5.0"
+VERSION = "1.5.1"
 UA_BROWSER = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -1065,11 +1067,10 @@ def _collect_base(r: dict) -> Tuple[str, str, str, Optional[str]]:
         f_net = ex.submit(fetch_json, f"{base}/network-info/data.json?resource={ip}", 12)
         f_routes = ex.submit(fetch_json, f"{base}/routing-history/data.json?resource={ip}&starttime=2015-01-01T00:00:00")
         f_transfers = ex.submit(fetch_json, f"{base}/transfer-history/data.json?resource={ip}")
-        if ipv4:
-            fields = "status,message,query,countryCode,regionName,city,zip,isp,org,as,reverse,mobile,proxy,hosting"
-            f_ia = ex.submit(fetch_json, f"http://ip-api.com/json/{ip}?fields={fields}", 12)
-            f_ii = ex.submit(fetch_json, f"https://ipinfo.io/{ip}/json", 10)
-            f_iw = ex.submit(fetch_json, f"https://ipwho.is/{ip}", 10)
+        fields = "status,message,query,countryCode,regionName,city,zip,isp,org,as,reverse,mobile,proxy,hosting"
+        f_ia = ex.submit(fetch_json, f"http://ip-api.com/json/{ip}?fields={fields}", 12)
+        f_ii = ex.submit(fetch_json, f"https://ipinfo.io/{ip}/json", 10)
+        f_iw = ex.submit(fetch_json, f"https://ipwho.is/{ip}", 10) if ipv4 else None
 
         ptr_state, r["ptr"] = f_ptr.result()
         _status(r, "ptr", ptr_state)
@@ -1079,35 +1080,34 @@ def _collect_base(r: dict) -> Tuple[str, str, str, Optional[str]]:
         _record_history(r, f_routes.result(), f_transfers.result())
         raw = _dict(f_rdap.result())
         geo_country = ""
-        if ipv4:
-            ia = _observe(r, "ip_api", f_ia.result(), ("countryCode", "as", "hosting", "proxy", "mobile"))
-            ii = _observe(r, "ipinfo", f_ii.result(), ("country", "org", "hostname"))
-            iw = _observe(r, "ipwhois", f_iw.result(), ("country_code", "connection"))
-            r["ipinfo"] = f_ii.result()
-            r["ip_api"] = (
-                {k: ia.get(k) for k in (
-                    "countryCode", "regionName", "city", "zip", "isp", "org", "as",
-                    "reverse", "mobile", "proxy", "hosting",
-                )} if ia else f_ia.result()
-            )
-            if not ii and iw:
-                r["ipwhois_fallback"] = {
-                    "country": iw.get("country_code"),
-                    "region": iw.get("region"),
-                    "city": iw.get("city"),
-                    "connection": iw.get("connection"),
-                }
-            sources = {
-                "ip-api": _country(ia.get("countryCode")),
-                "ipinfo": _country(ii.get("country")),
-                "ipwho.is": _country(iw.get("country_code")),
+        ia = _observe(r, "ip_api", f_ia.result(), ("countryCode", "as", "hosting", "proxy", "mobile"))
+        ii = _observe(r, "ipinfo", f_ii.result(), ("country", "org", "hostname"))
+        iw = _observe(r, "ipwhois", f_iw.result(), ("country_code", "connection")) if f_iw else {}
+        r["ipinfo"] = f_ii.result()
+        r["ip_api"] = (
+            {k: ia.get(k) for k in (
+                "countryCode", "regionName", "city", "zip", "isp", "org", "as",
+                "reverse", "mobile", "proxy", "hosting",
+            )} if ia else f_ia.result()
+        )
+        if not ii and iw:
+            r["ipwhois_fallback"] = {
+                "country": iw.get("country_code"),
+                "region": iw.get("region"),
+                "city": iw.get("city"),
+                "connection": iw.get("connection"),
             }
-            r["geo_sources"] = {name: cc for name, cc in sources.items() if cc}
-            if r["geo_sources"]:
-                counts: Dict[str, int] = {}
-                for cc in r["geo_sources"].values():
-                    counts[cc] = counts.get(cc, 0) + 1
-                geo_country = max(r["geo_sources"].values(), key=lambda cc: counts[cc])
+        sources = {
+            "ip-api": _country(ia.get("countryCode")),
+            "ipinfo": _country(ii.get("country")),
+            "ipwho.is": _country(iw.get("country_code")),
+        }
+        r["geo_sources"] = {name: cc for name, cc in sources.items() if cc}
+        if r["geo_sources"]:
+            counts: Dict[str, int] = {}
+            for cc in r["geo_sources"].values():
+                counts[cc] = counts.get(cc, 0) + 1
+            geo_country = max(r["geo_sources"].values(), key=lambda cc: counts[cc])
 
         if f_fc:
             r["fcrdns"] = f_fc.result()
@@ -1117,7 +1117,7 @@ def _collect_base(r: dict) -> Tuple[str, str, str, Optional[str]]:
             _status(r, "fcrdns", "skipped", "no PTR hostname")
 
     ip_rir = infer_rir_from_url_or_text(str(raw.get("_final_url", "")))
-    if not ip_rir and ipv4:
+    if not ip_rir:
         ip_rir = iana_discover_rir(ip)
         _status(r, "iana_whois", "ok" if ip_rir else "unknown")
     if "error" in raw and ip_rir:
@@ -1536,6 +1536,110 @@ def _collect_deep(
         result["deep_regional_slash24_neighbors"] = corp_neighbors
 
 
+def _collect_ipv6(
+    result: dict,
+    rdap_country: str,
+    rdap_entity_country: str,
+    geo_country: str,
+    ip_rir: Optional[str],
+) -> None:
+    """Enriched IPv6 collection: IID profile, RIR WHOIS, BGP/RPKI/PeeringDB, and proxycheck."""
+    ip = result["ip"]
+    result["ipv6_profile"] = profile_ipv6_address(ip)
+    ni = result["network_info"]
+    prefix = ni.get("prefix")
+    asns = ni.get("asns") or []
+    asn = str(asns[0]) if asns else None
+    prelim_country = rdap_country or geo_country or rdap_entity_country
+    queried_registries = [f"{ip_rir} WHOIS/RDAP"] if ip_rir else []
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
+        fut_rir_whois = ex.submit(query_authoritative_rir_whois, ip_rir, ip, prelim_country) if ip_rir else None
+        fut_as_ov = ex.submit(fetch_json, f"https://stat.ripe.net/data/as-overview/data.json?resource=AS{asn}") if asn else None
+        fut_as_pfx = ex.submit(fetch_json, f"https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS{asn}") if asn else None
+        fut_pdb = ex.submit(fetch_peeringdb, asn) if asn else None
+        fut_rpki = ex.submit(fetch_json, f"https://stat.ripe.net/data/rpki-validation/data.json?resource={asn}&prefix={prefix}") if (asn and prefix) else None
+        fut_pcheck = ex.submit(fetch_json, f"https://proxycheck.io/v2/{ip}?vpn=1&asn=1&risk=1", 12)
+
+        rir_host, rir_raw, rir_trunc = fut_rir_whois.result() if fut_rir_whois else ("", "", None)
+        if ip_rir:
+            _whois_status(result, "rir_whois", rir_raw, rir_trunc)
+        else:
+            _status(result, "rir_whois", "unknown", "RIR discovery failed")
+        if result["source_status"]["rir_whois"]["state"] not in ("ok", "partial"):
+            rir_raw = ""
+        whois_country = extract_whois_country(rir_raw)
+        registry_country = rdap_country or whois_country or rdap_entity_country
+        registered = {
+            "RDAP": rdap_country,
+            "WHOIS": whois_country,
+            "RDAP_ENTITY": rdap_entity_country if not (rdap_country or whois_country) else "",
+        }
+        result["rir_whois"] = {
+            "rir": ip_rir,
+            "server": rir_host,
+            "records": parse_whois_key_lines(
+                rir_raw,
+                [
+                    "NetRange", "CIDR", "NetName", "NetType", "Organization", "OrgName",
+                    "inet6num:", "netname:", "descr:", "country:", "owner:", "aut-num:",
+                    "org:", "org-name:", "status:", "mnt-by:", "created:", "last-modified:",
+                    "remarks:", "route6:", "origin:", "source:",
+                ],
+                limit=30,
+            ),
+        }
+
+        as_ov = _ripe(result, "as_overview", fut_as_ov.result()) if fut_as_ov else {}
+        asn_rir = infer_rir_from_url_or_text(str(_dict(as_ov.get("block")).get("desc") or ""))
+        result["as_overview"] = {
+            "holder": as_ov.get("holder"),
+            "rir_block": _dict(as_ov.get("block")).get("desc"),
+            "asn_rir": asn_rir,
+            "announced": as_ov.get("announced"),
+        }
+        if fut_as_pfx:
+            pfxs = _records(_ripe(result, "as_prefixes", fut_as_pfx.result(), "prefixes").get("prefixes"))
+            if result["source_status"]["as_prefixes"]["state"] in ("ok", "empty"):
+                result["as_announced_prefix_count"] = len(pfxs)
+            result["as_sample_prefixes"] = [p.get("prefix") for p in pfxs[:10]]
+        if fut_pdb:
+            result["peeringdb"] = fut_pdb.result()
+            _observe(result, "peeringdb", result["peeringdb"], ("name", "info_type"))
+        if fut_rpki:
+            rpki_d = _ripe(result, "rpki", fut_rpki.result())
+            result["rpki"] = {
+                "asn": asn, "prefix": prefix,
+                "status": rpki_d.get("status"),
+                "validating_roas": rpki_d.get("validating_roas"),
+            }
+
+        pc_raw = fut_pcheck.result()
+        result["proxycheck"] = pc_raw.get(ip, pc_raw) if pc_raw.get("status") not in ("denied", "error") else pc_raw
+        _observe(result, "proxycheck", result["proxycheck"], ("proxy", "type", "risk"))
+
+    asn_num = int(asn) if (asn and asn.isdigit()) else 0
+    is_legacy_arin_16bit = asn_rir == "ARIN" and 0 < asn_num < 65536
+    is_real_rir_mismatch = bool(asn_rir and ip_rir and asn_rir != ip_rir and not is_legacy_arin_16bit)
+    country_mismatch = registry_country != geo_country if (registry_country and geo_country) else None
+    result["region_routing"] = {
+        "ip_rir": ip_rir,
+        "regional_rir": ip_rir,
+        "registry_country": registry_country,
+        "geo_country": geo_country or None,
+        "registry_sources": {name: cc for name, cc in registered.items() if cc},
+        "country_mismatch": country_mismatch,
+        "nir_mode": "none",
+        "nir": None,
+        "asn_rir": asn_rir,
+        "rir_mismatch": is_real_rir_mismatch if (ip_rir and asn_rir) else None,
+        "queried_registries": queried_registries,
+    }
+    result["dnsbl_summary"] = summarize_dnsbl({})
+    for group in ("dnsbl", "ipv4_reputation", "deep_ptr"):
+        _status(result, group, "skipped", "IPv6 mode (IPv4 DNSBL & /24 sweep not applicable)")
+
+
 def inspect_ip(
     ip: str,
     deep: bool = False,
@@ -1575,23 +1679,7 @@ def inspect_ip(
     if address.version == 4:
         _collect_ipv4(result, rdap_country, rdap_entity_country, geo_country, ip_rir, deep, web_scrape)
     else:
-        reg_cc = rdap_country or rdap_entity_country
-        reg_src = {}
-        if rdap_country:
-            reg_src["RDAP"] = rdap_country
-        elif rdap_entity_country:
-            reg_src["RDAP_ENTITY"] = rdap_entity_country
-        result["region_routing"] = {
-            "ip_rir": ip_rir,
-            "registry_country": reg_cc,
-            "geo_country": None,
-            "registry_sources": reg_src,
-            "nir_mode": "none",
-            "queried_registries": [f"{ip_rir} RDAP"] if ip_rir else [],
-        }
-        result["dnsbl_summary"] = summarize_dnsbl({})
-        for group in ("dnsbl", "ipv4_reputation", "deep_ptr"):
-            _status(result, group, "skipped", "IPv6 basic mode")
+        _collect_ipv6(result, rdap_country, rdap_entity_country, geo_country, ip_rir)
     result["verdict"] = build_verdict(result)
     return result
 
@@ -1728,7 +1816,16 @@ def print_summary(r: Dict[str, Any]) -> None:
         print("  仅显示前 12 条，完整记录见 JSON")
 
     if r.get("ip_version") == 6:
-        print("IPv6 基础模式，未查询 IPv4 信誉库或进行邻域分析")
+        v6p = r.get("ipv6_profile") or {}
+        if v6p:
+            print(f"IPv6 Profile: /64={v6p.get('prefix64')}  |  IID={v6p.get('iid_kind')} ({v6p.get('summary')})")
+        if r.get("ipinfo") and "error" not in r["ipinfo"]:
+            print(f"ipinfo: {r['ipinfo']}")
+        if r.get("ip_api") and "error" not in r["ip_api"]:
+            print(f"ip-api: {r['ip_api']}")
+        if r.get("proxycheck") and "error" not in r["proxycheck"]:
+            print(f"proxycheck: {r['proxycheck']}")
+        print("IPv6 模式：未执行 IPv4 DNSBL 或 /24 邻域分析")
         return
 
     rows = r.get("dnsbl_doh") or {}
