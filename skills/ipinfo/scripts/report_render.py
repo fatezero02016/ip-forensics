@@ -20,8 +20,8 @@ _NOTE = (
 _COLUMNS = ("IP", "注册/定位", "起源 ASN", "网络归属 (置信度)", "使用风险 (置信度)", "DNSBL 有效", "命中/策略/Tor")
 _CSV_COLUMNS = (
     "IP", "观测时间 (UTC)", "注册地", "定位地", "起源 ASN", "路由前缀",
-    "PeeringDB类型", "FCrDNS", "归属", "归属置信度", "原型提示", "归属依据",
-    "风险", "风险置信度", "风险依据",
+    "PeeringDB类型", "FCrDNS", "血统评级", "归属", "归属置信度", "归类", "归属依据",
+    "纯净度评级", "风险", "风险置信度", "风险依据",
     "DNSBL 有效覆盖", "DNSBL 有效数", "DNSBL 总数", "命中", "策略", "Tor",
     "未命中", "未知", "BGP 宣告区间", "登记转移记录", "证据冲突", "数据缺口", "错误",
 )
@@ -56,8 +56,9 @@ def _count(value: Any) -> str:
     return str(value) if type(value) is int and value >= 0 else ""
 
 
-def _axis_str(label: str, confidence: str) -> str:
-    return "{} ({})".format(label or "未知", confidence or "未知")
+def _axis_str(label: str, confidence: str, grade: str = "") -> str:
+    base = "{} ({})".format(label or "未知", confidence or "未知")
+    return f"{grade} · {base}" if grade and grade != "—" else base
 
 
 def history_summary(result: dict, key: str) -> str:
@@ -116,9 +117,11 @@ def _row(result: Dict[str, Any]) -> _Row:
 
     origin = _text(lineage.get("label"))
     origin_conf = _text(lineage.get("confidence"))
+    origin_grade = _text(lineage.get("grade"))
     archetype = _text(lineage.get("archetype_hint"))
     risk_label = _text(risk.get("label"))
     risk_conf = _text(risk.get("confidence"))
+    risk_grade = _text(risk.get("grade"))
     origin_reasons = _items(lineage.get("reasons"))
     risk_reasons = _items(risk.get("reasons"))
     conflicts = _items(verdict.get("conflicts"))
@@ -141,7 +144,7 @@ def _row(result: Dict[str, Any]) -> _Row:
     if fcrdns_txt:
         details.append(("FCrDNS", fcrdns_txt))
     if archetype:
-        details.append(("原型参考", archetype))
+        details.append(("核心归类", archetype))
 
     routes = history_summary(result, "routing_history")
     transfers = history_summary(result, "transfer_history")
@@ -168,16 +171,16 @@ def _row(result: Dict[str, Any]) -> _Row:
             ip,
             (registered or "—") + "/" + (located or "—"),
             asns or "—",
-            _axis_str(origin, origin_conf),
-            _axis_str(risk_label, risk_conf),
+            _axis_str(origin, origin_conf, origin_grade),
+            _axis_str(risk_label, risk_conf, risk_grade),
             coverage or "—",
             hits,
         ),
         details,
         (
             ip, observed, registered, located, asns, prefix, pdb_type, fcrdns_txt,
-            origin, origin_conf, archetype, origin_reasons,
-            risk_label, risk_conf, risk_reasons,
+            origin_grade, origin, origin_conf, archetype, origin_reasons,
+            risk_grade, risk_label, risk_conf, risk_reasons,
             coverage, checked, total, listed, policy, tor, negative, unknown,
             routes, transfers, conflicts, gaps, "",
         ),

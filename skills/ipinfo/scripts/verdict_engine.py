@@ -442,19 +442,31 @@ def _evaluate_lineage(r: dict, conflicts: List[str], gaps: List[str], signals: d
     # Deep /24 neighborhood analysis
     segment = _record(r, "deep_slash24_ptr")
     nb_type = segment.get("neighborhood_type")
+    nb_ratio_raw = segment.get("neighborhood_ratio")
+    nb_ratio = float(nb_ratio_raw) if isinstance(nb_ratio_raw, (int, float)) and not isinstance(nb_ratio_raw, bool) else 0.0
+    strong_dynamic_pool = (
+        nb_type == "dynamic"
+        and nb_ratio >= 0.8
+        and not segment.get("detected_slicing")
+        and not has_static_tag
+        and not has_lease_tag
+        and ptr_kind != "static"
+    )
+    if pc_type == "business" and strong_dynamic_pool:
+        reasons.append("全 /24 呈高占比统一动态宽带命名且无切段，不采信单库 Business 商宽标签")
     if segment.get("detected_slicing"):
         reasons.append("同 /24 段 PTR 存在周期性边界缺口（{}），需区分企业固定切段与个人家宽".format(segment["detected_slicing"]))
     if nb_type in ("hosting", "anon"):
         reasons.append("同 /24 段多数 PTR 呈{}特征（占比 {:.0%}）".format(
-            "代理/匿名" if nb_type == "anon" else "机房/服务器", segment.get("neighborhood_ratio", 0.0)
+            "代理/匿名" if nb_type == "anon" else "机房/服务器", nb_ratio
         ))
         if (access or mobile) and not hosting:
             conflicts.append("单 IP 呈接入特征，但同 /24 邻域多数 PTR 呈机房/代理特征，疑似托管静态或洗白段")
             meta["neighborhood_conflict"] = True
     elif nb_type == "dynamic":
-        reasons.append("同 /24 段多数 PTR 呈动态宽带命名（占比 {:.0%}）".format(segment.get("neighborhood_ratio", 0.0)))
+        reasons.append("同 /24 段多数 PTR 呈动态宽带命名（占比 {:.0%}）".format(nb_ratio))
     elif nb_type == "static":
-        reasons.append("同 /24 段多数 PTR 呈固定/商宽命名（占比 {:.0%}）".format(segment.get("neighborhood_ratio", 0.0)))
+        reasons.append("同 /24 段多数 PTR 呈固定/商宽命名（占比 {:.0%}）".format(nb_ratio))
     if segment.get("dead_reverse_zone"):
         gaps.append("同 /24 反向解析区无响应，已提前中止全段扫描")
     elif segment.get("unknown_count"):
@@ -508,20 +520,25 @@ def _evaluate_lineage(r: dict, conflicts: List[str], gaps: List[str], signals: d
             reasons.append("{}来自 {}".format(desc, "、".join(sorted(sources))))
 
     # =====================================================================
-    # Final Axis A decision + qualitative confidence (低 / 中 / 高) + archetype
+    # Final Axis A decision + qualitative confidence (低 / 中 / 高) + grade + archetype
     # =====================================================================
     if hosting and (access or mobile):
         conflicts.append("托管与接入证据并存，不能仅按 ISP 标签判为住宅")
         out = _axis("接入与托管信号冲突", "低", reasons)
-        out["archetype_hint"] = "疑似壳子ASN/托管静态ISP（存在冲突）" if (
-            rr.get("rir_mismatch") or org_consistent is False or meta.get("peeringdb_spoof_suspected")
-        ) else "疑似混合用途/托管静态ISP"
+        is_shell = bool(rr.get("rir_mismatch") or org_consistent is False or meta.get("peeringdb_spoof_suspected"))
+        if is_shell:
+            out["archetype_hint"] = "⑥ 精装壳子 ASN / 跨区洗白假双 ISP（存在冲突）"
+            out["grade"], out["grade_label"] = "D", "D（疑似壳子 ASN / 跨区洗白假双 ISP）"
+        else:
+            out["archetype_hint"] = "④ 大运营商托管静态 ISP / 混合用途"
+            out["grade"], out["grade_label"] = "C", "C（接入与托管信号冲突 / 疑似托管静态 ISP）"
         out["meta"] = meta
         return out
     if access and mobile:
         conflicts.append("固定宽带与移动接入信号并存")
         out = _axis("接入类型待核实", "低", reasons)
-        out["archetype_hint"] = "接入类型待核实"
+        out["archetype_hint"] = "接入类型待核实（固定/移动信号并存）"
+        out["grade"], out["grade_label"] = "B", "B（接入类型待核实）"
         out["meta"] = meta
         return out
 
@@ -546,13 +563,18 @@ def _evaluate_lineage(r: dict, conflicts: List[str], gaps: List[str], signals: d
             effective_gaps = gaps
             has_unverified_ptr_gap = False
         non_ping0 = sources - {"Ping0"}
+        pc_business_caution = (pc_type == "business") and not strong_dynamic_pool
+        corp_fixed_cues = (
+            bool(segment.get("detected_slicing"))
+            or has_static_tag
+            or pc_business_caution
+            or nb_type == "static"
+        )
         caution = (label in ("疑似宽带接入", "疑似移动接入") and is_wholesale) or (
             label == "疑似宽带接入" and (
-                pc_type == "business"
-                or has_static_tag
+                corp_fixed_cues
                 or has_lease_tag
-                or bool(segment.get("detected_slicing"))
-                or nb_type in ("hosting", "anon", "static")
+                or nb_type in ("hosting", "anon")
                 or (fcrdns.get("status") == "ok" and fcrdns.get("verified") is False)
             )
         )
@@ -560,7 +582,10 @@ def _evaluate_lineage(r: dict, conflicts: List[str], gaps: List[str], signals: d
         # High confidence ("高") strictly for multi-source corroborated carrier lineage
         kb_supports_high = bool(kb_match) and (
             (label == "疑似移动接入" and kb_match["status"] == "in_market_consumer_mobile")
-            or (label == "疑似宽带接入" and kb_match["status"] == "in_market_consumer_fixed")
+            or (label == "疑似宽带接入" and (
+                kb_match["status"] == "in_market_consumer_fixed"
+                or (kb_match["status"] == "in_market_mixed_telecom" and strong_dynamic_pool)
+            ))
             or (label == "疑似机房或托管" and kb_match["status"] == "cloud_datacenter")
         )
         fcrdns_ok_for_high = (
@@ -579,33 +604,69 @@ def _evaluate_lineage(r: dict, conflicts: List[str], gaps: List[str], signals: d
         out = _axis(label, conf, reasons)
         if label == "疑似机房或托管":
             if rr.get("rir_mismatch") or meta.get("peeringdb_spoof_suspected") or rr.get("country_mismatch"):
-                out["archetype_hint"] = "疑似精装壳子ASN/跨区洗白假双ISP"
+                out["archetype_hint"] = "⑥ 精装壳子 ASN / 跨区洗白假双 ISP"
+                out["grade"], out["grade_label"] = "D", "D（精装壳子 ASN / 跨区洗白假双 ISP）"
             elif is_wholesale or has_lease_tag or org_consistent is False:
-                out["archetype_hint"] = "疑似骨干/机房转租静态ISP"
+                out["archetype_hint"] = "⑤ 骨干/机房转租静态 ISP"
+                out["grade"], out["grade_label"] = "C", "C（骨干/机房转租静态 ISP）"
             else:
-                out["archetype_hint"] = "数据中心/云基础设施"
+                out["archetype_hint"] = "机房 / 数据中心 / 云基础设施"
+                out["grade"], out["grade_label"] = "C", "C（数据中心/云基础设施）"
         elif label == "疑似移动接入":
-            out["archetype_hint"] = "原生移动/蜂窝运营商接入"
-        else:
-            if segment.get("detected_slicing") or pc_type == "business" or has_static_tag:
-                out["archetype_hint"] = "原生运营商企业固定线路/疑似切段VPS（待核实独享性）"
-            elif nb_type == "dynamic" and org_consistent is not False and not conflicts:
-                out["archetype_hint"] = "疑似原生消费宽带（同段呈动态命名）"
+            out["archetype_hint"] = "② 原生移动/蜂窝运营商接入"
+            if conf == "高":
+                out["grade"], out["grade_label"] = "A+", "A+（纯正原生移动段）"
+            elif conf == "中":
+                out["grade"], out["grade_label"] = "A", "A（原生移动运营商接入）"
             else:
-                out["archetype_hint"] = "运营商宽带接入（未区分家宽与商宽）"
+                out["grade"], out["grade_label"] = "B+", "B+（移动接入特征，证据待补全）"
+        else:
+            if meta.get("neighborhood_conflict"):
+                out["archetype_hint"] = "④ 疑似大运营商托管静态 ISP / 混合邻域"
+                out["grade"], out["grade_label"] = "C", "C（单 IP 呈接入但同段偏托管）"
+            elif corp_fixed_cues:
+                out["archetype_hint"] = "③ 原生运营商企业固定线路 / 疑似切段 VPS（待核实独享性）"
+                out["grade"], out["grade_label"] = "B+", "B+（原生运营商固定线路/待核独享）"
+            elif strong_dynamic_pool:
+                out["archetype_hint"] = "① 原生消费级宽带池（全 /24 呈统一动态命名、无切段）"
+                if conf == "高":
+                    out["grade"], out["grade_label"] = "A+", "A+（纯正原生家宽段）"
+                elif conf == "中":
+                    out["grade"], out["grade_label"] = "A", "A（原生消费宽带池）"
+                else:
+                    out["grade"], out["grade_label"] = "B+", "B+（宽带接入特征，存在辅助提醒）"
+            elif kb_match and kb_match["status"] == "in_market_consumer_fixed" and not conflicts:
+                out["archetype_hint"] = "① 原生消费级宽带池"
+                if conf == "高":
+                    out["grade"], out["grade_label"] = "A+", "A+（纯正原生家宽段）"
+                elif conf == "中":
+                    out["grade"], out["grade_label"] = "A", "A（原生消费宽带段）"
+                else:
+                    out["grade"], out["grade_label"] = "B+", "B+（原生宽带特征，证据待补全）"
+            else:
+                out["archetype_hint"] = "①/③ 原生运营商宽带接入（未区分家宽与商宽）"
+                if conf == "中":
+                    out["grade"], out["grade_label"] = "A", "A（原生运营商宽带段）"
+                elif org_consistent is True and not conflicts:
+                    out["grade"], out["grade_label"] = "B+", "B+（原生运营商宽带，细节待核）"
+                else:
+                    out["grade"], out["grade_label"] = "B", "B（宽带接入线索偏弱）"
         out["meta"] = meta
         return out
 
     reasons.append("现有信号不足以区分家庭接入、企业线路与托管用途")
     out = _axis("证据不足", "低", reasons)
     out["archetype_hint"] = "证据不足"
+    out["grade"], out["grade_label"] = "—", "—（证据不足）"
     out["meta"] = meta
     return out
 
 
 def _evaluate_risk(r: dict, conflicts: List[str], gaps: List[str], signals: dict) -> Dict[str, Any]:
     if r.get("ip_version") == 6:
-        return _axis("未评估", "不适用", ["IPv6 基础模式未采集 IPv4 信誉来源"])
+        out = _axis("未评估", "不适用", ["IPv6 基础模式未采集 IPv4 信誉来源"])
+        out["grade"], out["grade_label"] = "—", "—（IPv6 未评估）"
+        return out
 
     dns = _record(r, "dnsbl_summary")
     zones = _record(r, "dnsbl_doh")
@@ -746,7 +807,16 @@ def _evaluate_risk(r: dict, conflicts: List[str], gaps: List[str], signals: dict
         kinds = set(positive) - {"Tor 出口"}
         label = "存在风险信号" if kinds else "存在 Tor 出口信号"
         supported = any(len(positive[k]) >= 2 and not negative.get(k) for k in (kinds or positive))
-        return _axis(label, "中" if supported else "低", reasons)
+        conf = "中" if supported else "低"
+        out = _axis(label, conf, reasons)
+        severe_kinds = {"攻击/滥用名单", "滥用", "中文出海共享遥测", "中文出海风控遥测", "高风险评级"}
+        if supported:
+            out["grade"], out["grade_label"] = "D", "D（高危/多源确认风险或重度共享）"
+        elif (set(positive) & severe_kinds) or len(positive) >= 2:
+            out["grade"], out["grade_label"] = "C", "C（存在明确代理/共享或黑名单风险）"
+        else:
+            out["grade"], out["grade_label"] = "B", "B（整体偏干净，但存在单源风险提示）"
+        return out
 
     proxy_no = negative.get(broad, set()).copy()
     for source in ("ipapi.is", "Scamalytics"):
@@ -768,10 +838,17 @@ def _evaluate_risk(r: dict, conflicts: List[str], gaps: List[str], signals: dict
 
     if len(proxy_no) >= 2 and abuse_checked:
         conf = "中" if error_unknown == 0 and len(clear_zones) >= 4 else "低"
-        return _axis("可用来源未见明确风险", conf, reasons)
+        out = _axis("可用来源未见明确风险", conf, reasons)
+        if conf == "中" and len(clear_zones) >= 6 and len(proxy_no) >= 3:
+            out["grade"], out["grade_label"] = "A+", "A+（极干净）"
+        else:
+            out["grade"], out["grade_label"] = "A", "A（干净，可用来源未见明确风险）"
+        return out
 
     reasons.append("查询失败或未取得数据的来源均不能视作安全")
-    return _axis("证据不足", "低", reasons)
+    out = _axis("证据不足", "低", reasons)
+    out["grade"], out["grade_label"] = "—", "—（证据不足）"
+    return out
 
 
 def build_verdict(report: Dict[str, Any]) -> Dict[str, Any]:

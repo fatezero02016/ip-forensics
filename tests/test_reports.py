@@ -83,11 +83,17 @@ class ReportRenderTests(unittest.TestCase):
         rec = copy.deepcopy(self.record)
         rec["verdict"]["lineage"]["label"] = "疑似移动接入"
         rec["verdict"]["lineage"]["confidence"] = "高"
+        rec["verdict"]["lineage"]["grade"] = "A+"
+        rec["verdict"]["risk"]["grade"] = "B"
         for fn in RENDERERS:
             with self.subTest(renderer=fn.__name__):
                 out = fn([rec])
                 self.assertIn("疑似移动接入", out)
                 self.assertIn("高", out)
+                self.assertIn("A+", out)
+        rows = csv_rows([rec])
+        self.assertEqual(rows[0]["血统评级"], "A+")
+        self.assertEqual(rows[0]["纯净度评级"], "B")
 
 
 if __name__ == "__main__":

@@ -142,20 +142,21 @@ the script and cite them separately from automated output:
 Read [patterns_and_asns.md](./references/patterns_and_asns.md) and inspect
 `observed_at`, `source_status`, `dnsbl_summary`, and `verdict`:
 
-1. **Executive Verdict First**: Report `verdict.lineage` (with `archetype_hint`)
-   and `verdict.risk` separately — preserving each label, qualitative
-   confidence, and the single most critical conflict or data gap.
-2. **5-Layer Evidence Summary** (cite only sources actually consulted, with
-   `observed_at`):
-   - **L1 Registry**: `geo_country` / `registry_country` / `IP_RIR` / `NIR` / `ASN_RIR` / RWHOIS / parent-vs-child RDAP
-   - **L2 Routing & Peering**: BGP prefix/origins, ASN-vs-RDAP org consistency, PeeringDB (`info_type`, `IX`, `Fac`), RPKI, `routing_history` vs `transfer_history`
-   - **L3 Reputation & DNSBL**: DoH DNSBL coverage (`checked/total`, attack vs mail vs policy vs Tor, restricted zones), `proxycheck`, `ip-api`, `Scamalytics`, `Shodan`, `GreyNoise`, `OTX`
-   - **L3+ PTR / FCrDNS / `--deep` Subnet**: PTR class, FCrDNS pass/fail, `/24` slicing & neighborhood host-type ratio, `/28` neighbor context (clearly separated)
-   - **L4 CN-Outbound Telemetry**: CleanIP & Ping0 sharing/risk signals (scoped honestly)
-3. **Third-Party Report Cross-Check** (when reviewing a screenshot/report):
-   Table with *Original Claim* | *Supporting Evidence (dated)* | *Conflicting
-   Evidence* | *Remaining Uncertainty*.
-4. **Bounded Usage Guidance**: Relative risk boundaries for **Banking/KYC**,
-   **E-commerce/Social/TikTok**, **AI platforms** (checking geo-restricted
-   jurisdictions explicitly), and **Streaming/General browsing**, stating
-   honestly that public records cannot predict private platform risk engines.
+1. **一、核心定性（双轴直观结论）— ALWAYS Lead With This Block**:
+   Give the user an immediate, human-readable 3-bullet executive verdict right
+   at the top (combining intuitive `①–⑥` classification and `A+`–`D` dual-axis
+   grades with honest confidence and key caveats — never bury the lede in
+   boilerplate):
+   - **归类**：`①`–`⑥` 原型定型（e.g. `① 原生消费级宽带池`、`② 原生移动/蜂窝运营商接入`、`③ 原生运营商企业固定线路 / 疑似切段 VPS`、`⑤ 骨干/机房转租静态 ISP`、`⑥ 精装壳子 ASN / 跨区洗白假双 ISP`）+ 一句话直白说明。
+   - **IP 血统**：`verdict.lineage.grade_label`（如 **`A+（纯正原生家宽段）`**、**`B+（原生运营商固定线路/待核独享）`**、**`D（精装壳子 ASN / 跨区洗白假双 ISP）`**，附置信度）+ 最硬核的 2–4 条底层铁证。
+   - **使用环境纯净度**：`verdict.risk.grade_label`（如 **`A+（极干净）`**、**`B（整体偏干净，但存在单源风险提示）`**、**`C/D（存在代理/机场共享或滥用风险）`**，附置信度）+ 关键风控/黑名单/共享遥测摘要，以及最重要的 1 条冲突或数据缺口。
+2. **二、五层逐项取证** (cite only sources actually consulted, with `observed_at`):
+   - **L1 注册**：`geo_country` / `registry_country` / `IP_RIR` / `NIR` / `ASN_RIR` / RWHOIS / 上下级 RDAP
+   - **L2 BGP 与对等**：路由前缀与起源 ASN、ASN-RDAP 机构一致性、PeeringDB（`info_type`, `IX`, `Fac`）、RPKI、`routing_history` vs `transfer_history`
+   - **L3 信誉与 DNSBL**：10 区 DoH DNSBL 覆盖（`checked/total`，攻击 vs 邮件 vs 策略 vs Tor，受限名单）、`proxycheck`、`ip-api`、`Scamalytics`、`Shodan`、`GreyNoise`、`OTX`
+   - **L3+ PTR / FCrDNS / `--deep` 同段画像**：PTR 类型、FCrDNS 回验、`/24` 周期切片与邻域主机类型占比、`/28` 邻居对照（明确与目标 IP 区分）
+   - **L4 中文出海遥测**：`CleanIP` 与 `Ping0` 共享/风控信号（诚实标注限流或适用边界）
+3. **三、第三方报告/截图交叉核验** (when reviewing a screenshot/report):
+   Table with *截图/原报告宣称* | *实证支持（带观测日期）* | *实证冲突/漏报* | *仍存不确定性*.
+4. **四、一句话适用场景建议**：
+   Direct practical guidance for **银行/支付 KYC**、**电商/社媒/TikTok**、**海外 AI 平台**（优先提示受限司法区如 `CN`/`HK`/`MO`/`RU` 等）及 **流媒体/日常浏览**，同时自然说明公网记录无法证实物理独享或预测平台私密风控。

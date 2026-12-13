@@ -297,6 +297,79 @@ class VerdictEngineTests(unittest.TestCase):
         )
         self.assertEqual(mixed["lineage"]["label"], "疑似宽带接入")
         self.assertEqual(mixed["lineage"]["confidence"], "中")
+        self.assertEqual(mixed["lineage"]["grade"], "A")
+
+    def test_dual_axis_intuitive_grades_and_slash24_overrides_proxycheck_business(self):
+        # 1. HKT Netvigator (119.237.242.186 pattern): full /24 100% dynamic PTR with zero slicing
+        #    beats single-source proxycheck="Business" -> ① A+ lineage (高), B risk on single-source Residential Proxy.
+        hkt = run_verdict(
+            {
+                "bl.blocklist.de": {"state": "not_listed"},
+                "dnsbl.dronebl.org": {"state": "not_listed"},
+                "bl.spamcop.net": {"state": "not_listed"},
+                "psbl.surriel.com": {"state": "not_listed"},
+                "dnsbl-1.uceprotect.net": {"state": "not_listed"},
+                "all.s5h.net": {"state": "not_listed"},
+                "torexit.dan.me.uk": {"state": "not_listed"},
+            },
+            ip_rdap={"handle": "119.237.0.0 - 119.237.255.255", "name": "NETVIGATOR"},
+            as_overview={"holder": "HKTIMS-AP - HKT Limited"},
+            network_info={"asns": [4760]},
+            region_routing={"registry_country": "HK", "geo_country": "HK"},
+            peeringdb={"info_type": "Cable/DSL/ISP", "ix_count": 2, "fac_count": 0},
+            ptr="n119237242186.netvigator.com",
+            fcrdns={"status": "ok", "verified": True},
+            deep_slash24_ptr={"neighborhood_type": "dynamic", "neighborhood_ratio": 1.0, "detected_slicing": None},
+            proxycheck={"proxy": "no", "type": "Business", "risk": 0},
+            ip_api={"proxy": False, "hosting": False, "mobile": False},
+            scamalytics={"score": 1, "risk": "low", "Residential Proxy": "Yes"},
+        )
+        self.assertEqual(hkt["lineage"]["label"], "疑似宽带接入")
+        self.assertEqual(hkt["lineage"]["confidence"], "高")
+        self.assertEqual(hkt["lineage"]["grade"], "A+")
+        self.assertTrue(hkt["lineage"]["archetype_hint"].startswith("①"))
+        self.assertEqual(hkt["risk"]["label"], "存在风险信号")
+        self.assertEqual(hkt["risk"]["grade"], "B")
+
+        # 2. Corporate sliced VPS (NURO Biz pattern): /28 slicing -> ③ B+ lineage, CleanIP airport -> C risk.
+        nuro = run_verdict(
+            {"bl.blocklist.de": {"state": "not_listed"}},
+            ip_rdap={"handle": "SONET", "name": "SO-NET", "entities": [{"roles": ["registrant"], "fn": ["Sony Network Communications Inc."]}]},
+            as_overview={"holder": "SONET - Sony Network Communications Inc."},
+            network_info={"asns": [2527]},
+            region_routing={"registry_country": "JP", "geo_country": "JP"},
+            ptr="182-171-80-193.tokyo.ap.nuro.jp",
+            fcrdns={"status": "ok", "verified": False},
+            deep_slash24_ptr={"neighborhood_type": "dynamic", "neighborhood_ratio": 0.92, "detected_slicing": "/28 (16-IP blocks)"},
+            proxycheck={"proxy": "no", "type": "Business"},
+            cleanip_cn_telemetry={"airport_status": "yes"},
+        )
+        self.assertEqual(nuro["lineage"]["grade"], "B+")
+        self.assertTrue(nuro["lineage"]["archetype_hint"].startswith("③"))
+        self.assertEqual(nuro["risk"]["grade"], "C")
+
+        # 3. Spoofed shell ASN -> ⑥ D lineage; clean 6+ DNSBL + 3 proxy denials -> A+ risk.
+        shell = run_verdict(
+            {
+                "bl.blocklist.de": {"state": "not_listed"},
+                "dnsbl.dronebl.org": {"state": "not_listed"},
+                "bl.spamcop.net": {"state": "not_listed"},
+                "psbl.surriel.com": {"state": "not_listed"},
+                "dnsbl-1.uceprotect.net": {"state": "not_listed"},
+                "all.s5h.net": {"state": "not_listed"},
+            },
+            ip_rdap={"handle": "NET-38", "name": "COGENT-A", "entities": [{"roles": ["registrant"], "fn": ["Cogent Communications, LLC"]}]},
+            as_overview={"holder": "SHELL-AS - Shell LLC"},
+            network_info={"asns": [214483]},
+            region_routing={"rir_mismatch": True},
+            peeringdb={"info_type": "Cable/DSL/ISP", "ix_count": 0, "fac_count": 2},
+            proxycheck={"proxy": "no", "type": "Hosting"},
+            ip_api={"proxy": False},
+            scamalytics={"Public Proxy": "No", "Web Proxy": "No", "Residential Proxy": "No", "Anonymizing VPN": "No", "Tor Exit Node": "No"},
+        )
+        self.assertEqual(shell["lineage"]["grade"], "D")
+        self.assertTrue(shell["lineage"]["archetype_hint"].startswith("⑥"))
+        self.assertEqual(shell["risk"]["grade"], "A+")
 
 
 if __name__ == "__main__":

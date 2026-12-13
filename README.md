@@ -65,7 +65,7 @@ python skills/ipinfo/scripts/ip_forensics.py IP1 IP2 --table --json report.json 
    - 移除已停服的 SORBS，升级为 10 区 DoH（`dns.google`）校验（含 Question/Answer 校验与 `127.255.255.*` 拒查码识别），区分 **攻击/滥用**、**邮件/邻域连带**、**邮件策略**（`pbl`）与 **Tor**（`torexit`），并将受限公共 DoH 未知与真实查询错误分开统计；Shodan/GreyNoise 仅在 JSON 404 响应体明确确认无记录时记为 `empty`。
    - 单 IP 与 `--deep` 全 `/24` PTR 扫描均采用 **公共 DoH 优先**（`type=PTR`），彻底规避本地 DNS 漂移与 Windows 无 PTR 时的 NetBIOS 长超时，并对所有有 PTR 的 IPv4/IPv6 执行 DoH 正向回验（**FCrDNS**）。
 4. **顺序无关双轴判读引擎与 `/24` 双维邻域画像**：
-   - 采用两阶段顺序无关血统合成，输出独立 `verdict.lineage`（`低`/`中`/`高` 置信度 + 6 大原型参考；`高` 置信度严格限定为多源一致验证的运营商网络归属，不代表物理独享）与 `verdict.risk`。
+   - 采用两阶段顺序无关血统合成，输出独立 `verdict.lineage` 与 `verdict.risk`：兼顾直观的 **①–⑥ 现实原型归类 + `A+`–`D` 双轴评级**（血统评级 / 纯净度评级）与严谨定性置信度（`低`/`中`/`高`；`高` 置信度严格限定为多源一致验证的运营商网络归属，不代表物理独享），全 `/24` 100% 动态宽带实证自动修正单库 `Business` 误标。
    - `--deep` 同时运行 **`/29..25` 周期边界切片** 与 **`/24` 主机类型多数占比**，自动抓出“单 IP 看似家宽但整个 `/24` 多数为服务器/代理”的冲突。
    - `CleanIP` 升级为三态解析（排除否定句与 FAQ 误报），`Ping0` 严格边界提取风控值并隔离括号内年份与“非高风险”等否定描述，避免原生移动 IP 误冲突。
 5. **IPv6 基础模式 & 离线评测**：IPv6 支持 RDAP（含 `registrant` vCard 实体国家提取）、DoH PTR + FCrDNS、RIPEstat 路由与转移史（信誉标为 `未评估 (不适用)`）。附 [离线评测工具](tools/README.md)（`tools/evaluate_lineage.py`）支持用含 `region_routing` 与 `source_status` 的脱敏真值样本评估归属准确率。

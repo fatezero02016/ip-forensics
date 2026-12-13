@@ -1609,10 +1609,13 @@ def print_summary(r: Dict[str, Any]) -> None:
     verdict = r.get("verdict")
     if verdict:
         print(f"观测时间 {r['observed_at']}")
-        for key, title in (("lineage", "网络血统"), ("risk", "使用风险")):
-            axis = verdict[key]
-            hint = f"  [{axis['archetype_hint']}]" if axis.get("archetype_hint") else ""
-            print(f"{title}  {axis['label']}（置信度 {axis['confidence']}）{hint}")
+        lin = verdict["lineage"]
+        rsk = verdict["risk"]
+        if lin.get("archetype_hint"):
+            print(f"核心归类  {lin['archetype_hint']}")
+        for axis, title in ((lin, "IP 血统"), (rsk, "纯净度")):
+            g_str = f"{axis['grade_label']}  ·  " if axis.get("grade_label") else ""
+            print(f"{title:6s}  {g_str}{axis['label']}（置信度 {axis['confidence']}）")
             for reason in axis["reasons"]:
                 print(f"  - {reason}")
         for key, title in (("conflicts", "冲突"), ("gaps", "缺口")):
