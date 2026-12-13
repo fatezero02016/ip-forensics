@@ -1,11 +1,11 @@
 """Five-layer offline dual-axis IP forensics verdict engine.
 
 Separates:
-  - Axis A (lineage): Network origin, carrier/hosting/mobile identity, PeeringDB
-    cross-verification, ASN-vs-RDAP organization consistency, nativity, and /24
-    neighborhood congruence.
-  - Axis B (risk): Global DNSBLs (attack vs mail vs policy vs Tor), global proxy/
-    VPN/abuse feeds, and China-outbound shared-exit telemetry.
+  - Axis A (lineage): Country x ASN x Carrier business role, ASN-vs-RDAP org
+    consistency, PeeringDB bidirectional verification, FCrDNS, /24 neighborhood
+    congruence, and order-independent two-phase evidence synthesis.
+  - Axis B (risk): 10-zone DoH DNSBL (attack vs mail vs policy vs Tor), global
+    proxy/VPN/abuse feeds, and 3-state China-outbound shared-exit telemetry.
 
 Python 3.8+, standard library only. Zero network I/O.
 """
@@ -14,45 +14,13 @@ import re
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 try:
+    from .carrier_kb import ORG_ALIAS_GROUPS, lookup_carrier_policy
     from .dns_checks import ABUSE_AND_MAIL_ZONES, ATTACK_ABUSE_ZONES, MAIL_ZONES, classify_ptr_host
 except ImportError:
+    from carrier_kb import ORG_ALIAS_GROUPS, lookup_carrier_policy
     from dns_checks import ABUSE_AND_MAIL_ZONES, ATTACK_ABUSE_ZONES, MAIL_ZONES, classify_ptr_host
 
-
-# Major Tier-1 wholesale transit / colocation backbones (rarely consumer home broadband).
-NON_RES_BACKBONE_ASNS = frozenset({
-    "174",   # Cogent Communications
-    "2914",  # NTT Global
-    "3356",  # Lumen / Level 3
-    "3561",  # Savvis
-    "6939",  # Hurricane Electric
-    "3257",  # GTT
-    "1299",  # Arelion / Telia Carrier
-    "6461",  # Zayo
-})
-
-# Major Western AI platform geo-restricted jurisdictions (advisory context only).
 AI_GEO_RESTRICTED_COUNTRIES = frozenset({"CN", "HK", "MO", "RU", "BY", "IR", "KP", "SY", "CU"})
-
-# Curated consumer broadband & mobile carrier alias groups for ASN-vs-RDAP org matching.
-_ORG_ALIAS_GROUPS = (
-    ("comcast", "xfinity"),
-    ("at&t", "att", "sbcglobal", "bellsouth", "pacific bell", "southwestern bell"),
-    ("charter", "spectrum", "time warner", "bright house"),
-    ("verizon", "cellco", "mci"),
-    ("t-mobile", "tmobile", "sprint", "metropcs"),
-    ("sony network", "so-net", "nuro"),
-    ("i-cable", "hkcable", "hk cable", "hong kong cable", "wharf t&t"),
-    ("pccw", "hkt", "netvigator"),
-    ("chunghwa", "hinet"),
-    ("softbank", "bbtec", "yahoo bb"),
-    ("ntt communications", "ocn", "ntt east", "ntt west"),
-    ("deutsche telekom", "t-online", "t-mobile de"),
-    ("british telecommunications", "bt ", "btopenworld"),
-    ("virgin media", "ntl", "telewest"),
-    ("telefonica", "vivo", "movistar"),
-    ("america movil", "telmex", "claro", "uninet"),
-)
 
 _LEGAL_SUFFIX_RE = re.compile(
     r"\b(?:inc|incorporated|llc|l\.l\.c|ltd|limited|corp|corporation|co|company|"
@@ -62,9 +30,11 @@ _LEGAL_SUFFIX_RE = re.compile(
     re.I,
 )
 
+# Strictly technical/infrastructure tokens & unambiguous full corporate names
+# (no bare generic words like "spectrum", "orange", "free", "sky", "cox").
 _HOSTING_TOKENS = frozenset({
     "hosting", "hosted", "datacenter", "datacentre", "colo", "colocation",
-    "vps", "vds", "dedicated", "iaas", "cloudvps", "rack",
+    "vps", "vds", "dedicated", "iaas", "cloudvps",
 })
 _HOSTING_CUES = (
     "data center", "cogent communications", "cogent-a", "cogentco",
@@ -72,30 +42,88 @@ _HOSTING_CUES = (
     "hetzner", "ovhcloud", "ovh sas", "choopa", "leaseweb", "zenlayer",
     "quadranet", "psychz", "m247", "datacamp", "amazon technologies",
     "amazonaws", "google llc", "google cloud", "microsoft corporation",
-    "oracle corporation", "alibaba", "tencent cloud", "cloudflare",
+    "oracle corporation", "alibaba cloud", "tencent cloud", "cloudflare",
     "akamai connected cloud", "scaleway", "contabo", "colocrossing",
 )
 _ACCESS_TOKENS = frozenset({
     "broadband", "ftth", "fttx", "fttb", "adsl", "vdsl", "dsl", "residential",
-    "cable", "pppoe", "fios", "docsis", "hinet", "dialup", "cpe",
+    "pppoe", "fios", "docsis", "hinet", "dialup", "cpe",
 })
 _ACCESS_CUES = (
-    "hkcable", "i-cable", "comcast", "xfinity", "spectrum", "cox communications",
-    "charter communications", "verizon fios", "sbcglobal", "at&t services",
-    "btopenworld", "virgin media", "deutsche telekom", "orange france", "proxad",
-    "kpn", "vodafoneziggo", "ocn.ne.jp", "bbtec.net", "so-net", "ap.nuro.jp",
-    "sony network communications", "netvigator", "hkbn", "chunghwa telecom",
-    "korea telecom", "sk broadband", "telstra", "optus", "pldt", "telmex",
-    "telefônica brasil", "claro brasil",
+    "hkcable", "i-cable", "hong kong cable television", "comcast cable",
+    "comcast ip services", "charter communications", "cox communications",
+    "verizon fios", "frontier communications", "british telecommunications",
+    "virgin media", "deutsche telekom", "orange france", "vodafoneziggo",
+    "sony network communications", "hong kong broadband", "chunghwa telecom",
+    "korea telecom", "sk broadband", "telefonica brasil", "telefônica brasil",
 )
 _MOBILE_TOKENS = frozenset({"mobile", "lte", "cellular", "wireless", "wimax", "gprs", "umts"})
 _MOBILE_CUES = (
-    "tmobile", "t-mobile", "verizon wireless", "cellco", "at&t mobility",
-    "cingular", "ntt docomo", "softbank mobile", "kddi mobile", "cmhk",
-    "csl mobile", "starhub mobile", "singtel mobile", "safaricom", "vodacom",
+    "tmobile", "t-mobile usa", "t-mobile", "verizon wireless", "cellco partnership",
+    "at&t mobility", "cingular wireless", "ntt docomo", "softbank mobile",
+    "kddi mobile", "china mobile hong kong", "csl mobile", "taiwan mobile",
+    "safaricom", "vodacom",
 )
 
-_POS_AIRPORT_RE = re.compile(r"(?<!非)(?<!不是)(?<!并非)(?<!未发现)(?<!无)机场节点")
+# 3-state CleanIP airport text parser (rejects prefix/suffix negations and FAQ/questions).
+_AIRPORT_FAQ_RE = re.compile(
+    r"什么是\s*机场节点|机场节点\s*是什么|机场节点\s*说明|关于\s*机场节点|[?？]\s*$"
+)
+_AIRPORT_NEG_RE = re.compile(
+    r"(?:非|不是|并非|未发现|未检测到|未识别为|不属于|无)\s*机场节点"
+    r"|机场节点\s*[：:\-\s]{0,4}(?:否|无|不是|非|未发现|未检测到|no|false)\b",
+    re.I,
+)
+
+
+def parse_cleanip_airport_clause(text: str) -> Tuple[str, Optional[str]]:
+    """Return ('yes'|'no'|'unknown', matched_positive_clause) for CleanIP airport mentions."""
+    if not isinstance(text, str) or "机场节点" not in text:
+        return "unknown", None
+    clauses = re.findall(r"[^。！？!?\n]+[。！？!?\n]?", text)
+    first_yes: Optional[str] = None
+    saw_no = False
+    for raw_clause in clauses:
+        clause = raw_clause.strip()
+        if "机场节点" not in clause:
+            continue
+        if _AIRPORT_FAQ_RE.search(clause):
+            continue
+        if _AIRPORT_NEG_RE.search(clause):
+            saw_no = True
+        elif first_yes is None:
+            first_yes = clause[:160]
+    if first_yes is not None:
+        return "yes", first_yes
+    if saw_no:
+        return "no", None
+    return "unknown", None
+
+
+def parse_cleanip_airport_status(text: str) -> str:
+    """Return 'yes', 'no', or 'unknown' for CleanIP airport mentions across clauses."""
+    return parse_cleanip_airport_clause(text)[0]
+
+
+def parse_ping0_sharing(shared_text: str) -> Tuple[Optional[int], Optional[str]]:
+    """Parse Ping0 shared_users safely without confusing years or '非高风险'."""
+    if not isinstance(shared_text, str) or not shared_text.strip():
+        return None, None
+    s = shared_text.strip()
+    m_split = re.search(r"[(\（]", s)
+    head = s[:m_split.start()] if m_split else s
+    tail = s[m_split.end():] if m_split else ""
+    # Only extract user count from the leading range BEFORE '(' / '（'.
+    m_num = re.match(r"^\s*(\d+)(?:\s*-\s*(\d+))?\s*\+?", head)
+    min_users = int(m_num.group(1)) if m_num else None
+
+    tier: Optional[str] = None
+    paren_body = re.split(r"[)\）]", tail, maxsplit=1)[0] if m_split else ""
+    if paren_body:
+        m_tier = re.search(r"(?<![非无不])(?<!不是)(?<!未见)(极度风险|高风险|中风险|低风险|极低风险)", paren_body)
+        if m_tier:
+            tier = m_tier.group(1)
+    return min_users, tier
 
 
 def _record(report: dict, key: str) -> dict:
@@ -137,7 +165,7 @@ def _match_text_classes(text: str) -> Set[str]:
 
 
 def _rdap_org_names(rdap: dict) -> List[str]:
-    """Extract organization names preferring role=registrant, then APNIC/RIPE remarks."""
+    """Extract registrant org names (prefer role=registrant, then APNIC/RIPE remarks)."""
     registrants: List[str] = []
     entities = rdap.get("entities")
     if isinstance(entities, list):
@@ -151,7 +179,6 @@ def _rdap_org_names(rdap: dict) -> List[str]:
                         registrants.append(fn.strip())
     if registrants:
         return registrants
-    # APNIC/RIPE often put the org description in remarks[0] and omit role=registrant.
     fallback: List[str] = []
     for remark in rdap.get("remarks") or []:
         if isinstance(remark, list):
@@ -198,7 +225,7 @@ def compare_asn_rdap_orgs(asn_holder: str, rdap_orgs: List[str], rdap_name: str 
         b_candidates.append(rdap_name)
     b_low = " ".join(b_candidates).lower()
 
-    for group in _ORG_ALIAS_GROUPS:
+    for group in ORG_ALIAS_GROUPS:
         if any(alias in a_low for alias in group) and any(alias in b_low for alias in group):
             return True
 
@@ -216,28 +243,32 @@ def _axis(label: str, confidence: str, reasons: List[str]) -> Dict[str, Any]:
 
 
 def _evaluate_lineage(r: dict, conflicts: List[str], gaps: List[str], signals: dict) -> Dict[str, Any]:
+    """Order-independent two-phase lineage evaluation."""
     access: Set[str] = set()
     hosting: Set[str] = set()
     mobile: Set[str] = set()
     reasons: List[str] = []
     meta: Dict[str, Any] = {}
 
-    # Layer 1: Registry (RDAP direct, RDAP parents, RWHOIS)
+    # =====================================================================
+    # PHASE 1: Collect ALL primary evidence independently (zero cross-order deps)
+    # =====================================================================
     rdap = _record(r, "ip_rdap")
     direct_rdap_text = _rdap_text(rdap)
     rdap_orgs = _rdap_org_names(rdap)
+
     parent_parts: List[str] = []
-    for parent in (r.get("ip_rdap_parents") or []):
-        if isinstance(parent, dict) and "error" not in parent:
-            parent_parts.append(_rdap_text(parent))
+    if _status_state(r, "rdap_parents", "ok") in ("ok", "partial"):
+        for parent in (r.get("ip_rdap_parents") or []):
+            if isinstance(parent, dict) and "error" not in parent:
+                parent_parts.append(_rdap_text(parent))
     parent_rdap_text = " ".join(parent_parts)
 
     rwhois_raw = r.get("rwhois_output")
     if (not isinstance(rwhois_raw, str) or rwhois_raw.startswith("ERROR:")
-            or _status_state(r, "rwhois", "ok") != "ok"):
+            or _status_state(r, "rwhois", "ok") not in ("ok", "partial")):
         rwhois_raw = ""
 
-    # Check STATIC/LEASE guard in RDAP network name (inspired by ipqc-toolkit Gate 3).
     rdap_netname = str(rdap.get("name") or "")
     has_static_tag = bool(re.search(r"\b(?:static|fixed|business|biz|corp)\b", rdap_netname, re.I))
     has_lease_tag = bool(re.search(r"\blease\b|-lease\b", rdap_netname, re.I))
@@ -246,7 +277,6 @@ def _evaluate_lineage(r: dict, conflicts: List[str], gaps: List[str], signals: d
     if has_static_tag:
         reasons.append("RDAP 网段名称含固定/商宽词（STATIC/FIXED/BIZ），需与动态个人家宽区分")
 
-    # Layer 2: BGP / ASN / PeeringDB
     ni = _record(r, "network_info")
     net_asns = [str(a) for a in (ni.get("asns") or []) if str(a).isdigit()]
     if _status_state(r, "network_info", "unknown") == "empty" and not net_asns:
@@ -260,40 +290,31 @@ def _evaluate_lineage(r: dict, conflicts: List[str], gaps: List[str], signals: d
     elif org_consistent is True:
         reasons.append("BGP 起源 ASN 持有机构与 RDAP 地址段登记机构一致")
 
-    pdb = _record(r, "peeringdb")
-    pdb_type = str(pdb.get("info_type") or "").strip().lower()
-    pdb_ix = pdb.get("ix_count")
-    pdb_fac = pdb.get("fac_count")
-    pdb_self_isp = pdb_type == "cable/dsl/isp"
-    pdb_hosting = pdb_type == "content"
-    pdb_transit = pdb_type in ("nsp", "network services", "route server", "route collector")
-    pdb_business = pdb_type in ("enterprise", "non-profit", "government")
-    if pdb_hosting:
-        hosting.add("PeeringDB")
-    elif pdb_transit:
-        reasons.append("PeeringDB 将该 ASN 标为传输/网络服务商（NSP），不区分住宅与托管")
-    elif pdb_business:
-        reasons.append("PeeringDB 将该 ASN 标为企业/机构网络（Enterprise/Gov）")
+    rr = _record(r, "region_routing")
+    effective_cc = rr.get("geo_country") or rr.get("registry_country") or ""
+    kb_match = lookup_carrier_policy(net_asns, effective_cc)
+    meta["carrier_policy"] = kb_match
+    if kb_match:
+        st = kb_match["status"]
+        if st == "cloud_datacenter":
+            hosting.add("运营商知识库")
+            reasons.append(f"AS{kb_match['asn']}（{kb_match['name']}）属云/机房基础设施运营商")
+        elif st == "in_market_consumer_mobile":
+            mobile.add("运营商知识库")
+            reasons.append(f"AS{kb_match['asn']}（{kb_match['name']}）在目标市场属主流移动通信运营商")
+        elif st == "in_market_consumer_fixed":
+            access.add("运营商知识库")
+            reasons.append(f"AS{kb_match['asn']}（{kb_match['name']}）在目标市场属主流消费宽带运营商")
+        elif st == "in_market_mixed_telecom":
+            access.add("运营商知识库")
+            reasons.append(f"AS{kb_match['asn']}（{kb_match['name']}）在目标市场同时经营家庭宽带与企业固定专线，需结合同段特征区分")
+        elif st == "out_of_market_carrier":
+            conflicts.append(
+                f"起源 AS{kb_match['asn']}（{kb_match['name']}）属 {'/'.join(kb_match['markets'])} 运营商，"
+                f"与当前地区 {effective_cc} 不符，不视为当地自营家宽"
+            )
 
-    # Layer 3+: PTR + FCrDNS + /24 neighborhood
-    ptr = r.get("ptr")
-    ptr_state = _status_state(r, "ptr", "ok")
-    if ptr_state != "ok":
-        ptr = None
-    ptr_kind, ptr_cues = classify_ptr_host(ptr)
-    fcrdns = _record(r, "fcrdns")
-    if ptr:
-        if ptr_kind in ("hosting", "anon"):
-            hosting.add("PTR")
-        elif ptr_kind == "mobile":
-            mobile.add("PTR")
-        elif ptr_kind == "dynamic":
-            access.add("PTR")
-        elif ptr_kind == "static":
-            reasons.append("目标 PTR 含固定/企业线路特征词（static/fixed/biz）")
-        if fcrdns and fcrdns.get("status") == "ok" and fcrdns.get("verified") is False:
-            reasons.append("PTR 未通过正向 A/AAAA 回验（FCrDNS=false），反向主机名可信度降低")
-
+    # Direct RDAP, ASN holder, RWHOIS text matching
     for source, text in (
         ("RDAP", direct_rdap_text),
         ("ASN", as_holder),
@@ -307,19 +328,26 @@ def _evaluate_lineage(r: dict, conflicts: List[str], gaps: List[str], signals: d
         if "mobile" in classes:
             mobile.add(source)
 
-    # Parent RDAP & backbone ASN apply as hosting evidence when direct child does not prove consumer carrier.
-    parent_classes = _match_text_classes(parent_rdap_text)
-    if "hosting" in parent_classes:
-        if not (access or mobile):
-            hosting.add("上级RDAP")
-        else:
-            reasons.append("上级地址块登记含骨干/托管机构，请核实下游子分配关系")
-    if any(a in NON_RES_BACKBONE_ASNS for a in net_asns):
-        if not (access or mobile):
-            hosting.add("骨干ASN")
-        reasons.append("起源 ASN 属全球骨干传输网络（辅助信号，通常非个人家宽）")
+    # PTR & FCrDNS
+    ptr = r.get("ptr")
+    ptr_state = _status_state(r, "ptr", "ok")
+    if ptr_state != "ok":
+        ptr = None
+    ptr_kind, _ = classify_ptr_host(ptr)
+    fcrdns = _record(r, "fcrdns")
+    if ptr:
+        if ptr_kind in ("hosting", "anon"):
+            hosting.add("PTR")
+        elif ptr_kind == "mobile":
+            mobile.add("PTR")
+        elif ptr_kind == "dynamic":
+            access.add("PTR")
+        elif ptr_kind == "static":
+            reasons.append("目标 PTR 含固定/企业线路特征词（static/fixed/biz）")
+        if fcrdns and fcrdns.get("status") == "ok" and fcrdns.get("verified") is False:
+            reasons.append("PTR 未通过正向 A/AAAA 回验（FCrDNS=false），反向主机名可信度降低")
 
-    # Layer 3: Commercial / third-party classification databases
+    # Commercial / third-party classification APIs (all collected in Phase 1!)
     api = _record(r, "ip_api")
     if api.get("hosting") is True:
         hosting.add("ip-api")
@@ -349,13 +377,41 @@ def _evaluate_lineage(r: dict, conflicts: List[str], gaps: List[str], signals: d
     if _record(r, "scamalytics").get("Datacenter") == "Yes":
         hosting.add("Scamalytics")
 
-    rr = _record(r, "region_routing")
-    # Bidirectional PeeringDB check:
-    # 1) PeeringDB has no standalone Mobile category (e.g. T-Mobile is listed as Cable/DSL/ISP).
-    # 2) Spoofed shell ASN: Cable/DSL/ISP with IX=0 + hosting/cross-RIR/org mismatch -> flag spoof.
-    # 3) Legitimate fixed ISP: Cable/DSL/ISP with no contradictions -> corroborates access.
+    pdb = _record(r, "peeringdb")
+    pdb_type = str(pdb.get("info_type") or "").strip().lower()
+    pdb_ix = pdb.get("ix_count")
+    pdb_self_isp = pdb_type == "cable/dsl/isp"
+    if pdb_type == "content":
+        hosting.add("PeeringDB")
+    elif pdb_type in ("nsp", "network services", "route server", "route collector"):
+        reasons.append("PeeringDB 将该 ASN 标为传输/网络服务商（NSP），不区分住宅与托管")
+    elif pdb_type in ("enterprise", "non-profit", "government"):
+        reasons.append("PeeringDB 将该 ASN 标为企业/机构网络（Enterprise/Gov）")
+
+    # =====================================================================
+    # PHASE 2: Order-independent secondary/auxiliary & cross-layer resolution
+    # =====================================================================
+    is_wholesale = bool(kb_match and kb_match["status"] == "wholesale_transit")
+    if is_wholesale:
+        mkt_note = f"在 {effective_cc} 市场" if effective_cc else "在全球范围"
+        reasons.append(
+            f"AS{kb_match['asn']}（{kb_match['name']}）为骨干传输/批发网络，{mkt_note}不直接经营消费级自营家宽"
+        )
+        if not (access or mobile):
+            hosting.add("骨干ASN")
+        else:
+            reasons.append("已存在接入侧线索，骨干 ASN 仅作承载层背景提示（不覆盖下游子分配证据）")
+
+    parent_classes = _match_text_classes(parent_rdap_text)
+    if "hosting" in parent_classes:
+        if not (access or mobile):
+            hosting.add("上级RDAP")
+        else:
+            reasons.append("上级地址块登记含骨干/托管机构，下游子分配用途请以子块实证为准")
+
+    # Bidirectional PeeringDB check (evaluated after all Phase-1 signals are in)
     if pdb_self_isp:
-        shell_cues = bool(hosting or rr.get("rir_mismatch") or org_consistent is False)
+        shell_cues = bool(hosting or rr.get("rir_mismatch") or org_consistent is False or is_wholesale)
         low_peering = isinstance(pdb_ix, int) and pdb_ix == 0
         if shell_cues and low_peering:
             conflicts.append("PeeringDB 自称 Cable/DSL/ISP，但 IX=0 且存在托管/跨区/机构不一致矛盾，警惕壳子 ASN 伪装双 ISP")
@@ -367,13 +423,15 @@ def _evaluate_lineage(r: dict, conflicts: List[str], gaps: List[str], signals: d
         else:
             reasons.append("PeeringDB 登记为 Cable/DSL/ISP，但与托管或登记差异并存，需核实是否托管静态 ISP")
 
-    # Layer 4: Ping0 (demoted against authoritative mobile/hosting/cross-RIR evidence)
+    # Ping0 evaluated last so it NEVER overrides mobile/hosting/cross-RIR/wholesale
     ping_type = _record(r, "ping0_cn_telemetry").get("ip_type")
     if ping_type == "家庭宽带 IP":
         if mobile:
             reasons.append("Ping0 标为家庭宽带 IP（该站无独立移动分类，不与移动接入信号计为冲突）")
-        elif hosting or rr.get("rir_mismatch") or org_consistent is False:
-            reasons.append("Ping0 标为家庭宽带 IP，但与托管、跨区或机构不一致证据矛盾，不采信为住宅依据")
+        elif hosting or rr.get("rir_mismatch") or org_consistent is False or is_wholesale or (
+            kb_match and kb_match["status"] == "out_of_market_carrier"
+        ):
+            reasons.append("Ping0 标为家庭宽带 IP，但与托管、骨干、跨区或机构不一致证据矛盾，不采信为住宅依据")
         else:
             access.add("Ping0")
     elif ping_type in ("IDC机房 IP", "数据中心 IP"):
@@ -381,7 +439,7 @@ def _evaluate_lineage(r: dict, conflicts: List[str], gaps: List[str], signals: d
     elif ping_type == "商宽 IP":
         reasons.append("Ping0 标为商宽 IP，未独立核实线路性质")
 
-    # Deep /24 neighborhood analysis (combines boundary slicing + yt1988 majority host-type check)
+    # Deep /24 neighborhood analysis
     segment = _record(r, "deep_slash24_ptr")
     nb_type = segment.get("neighborhood_type")
     if segment.get("detected_slicing"):
@@ -402,7 +460,7 @@ def _evaluate_lineage(r: dict, conflicts: List[str], gaps: List[str], signals: d
     elif segment.get("unknown_count"):
         gaps.append("同段有 {} 个 PTR 反查失败，已停用周期切片推断".format(segment["unknown_count"]))
 
-    # Geography, nativity, and vendor claimed-country verification
+    # Geography, nativity, claimed-country, and AI geo-block checks
     for values, title in ((_record(r, "geo_sources"), "地理库"),
                           (_record(rr, "registry_sources"), "登记记录")):
         codes = [f"{provider} {cc}" for provider, cc in values.items()
@@ -449,7 +507,9 @@ def _evaluate_lineage(r: dict, conflicts: List[str], gaps: List[str], signals: d
             signals[desc] = sorted(sources)
             reasons.append("{}来自 {}".format(desc, "、".join(sorted(sources))))
 
-    # Final Axis A decision + archetype hint
+    # =====================================================================
+    # Final Axis A decision + qualitative confidence (低 / 中 / 高) + archetype
+    # =====================================================================
     if hosting and (access or mobile):
         conflicts.append("托管与接入证据并存，不能仅按 ISP 标签判为住宅")
         out = _axis("接入与托管信号冲突", "低", reasons)
@@ -464,45 +524,77 @@ def _evaluate_lineage(r: dict, conflicts: List[str], gaps: List[str], signals: d
         out["archetype_hint"] = "接入类型待核实"
         out["meta"] = meta
         return out
+
     for sources, label in ((hosting, "疑似机房或托管"), (mobile, "疑似移动接入"), (access, "疑似宽带接入")):
-        if sources:
-            effective_gaps = (
-                [g for g in gaps if g != "反向查询未返回 PTR 记录"]
-                if label == "疑似移动接入" and ptr_state == "empty"
-                else gaps
+        if not sources:
+            continue
+        if label == "疑似移动接入":
+            ptr_gap_texts = {
+                "反向查询未返回 PTR 记录",
+                "无法确定目标 PTR",
+                "同 /24 反向解析区无响应，已提前中止全段扫描",
+            }
+            effective_gaps = [
+                g for g in gaps
+                if g not in ptr_gap_texts and not g.startswith("同段有 ")
+            ]
+            has_unverified_ptr_gap = any(
+                g in ("无法确定目标 PTR", "同 /24 反向解析区无响应，已提前中止全段扫描") or g.startswith("同段有 ")
+                for g in gaps
             )
-            non_ping0 = sources - {"Ping0"}
-            caution = label == "疑似宽带接入" and (
+        else:
+            effective_gaps = gaps
+            has_unverified_ptr_gap = False
+        non_ping0 = sources - {"Ping0"}
+        caution = (label in ("疑似宽带接入", "疑似移动接入") and is_wholesale) or (
+            label == "疑似宽带接入" and (
                 pc_type == "business"
                 or has_static_tag
                 or has_lease_tag
                 or bool(segment.get("detected_slicing"))
                 or nb_type in ("hosting", "anon", "static")
+                or (fcrdns.get("status") == "ok" and fcrdns.get("verified") is False)
             )
-            conf = (
-                "中"
-                if len(sources) >= 2 and non_ping0 and not conflicts and not effective_gaps and not caution
-                else "低"
-            )
-            out = _axis(label, conf, reasons)
-            if label == "疑似机房或托管":
-                if rr.get("rir_mismatch") or meta.get("peeringdb_spoof_suspected") or rr.get("country_mismatch"):
-                    out["archetype_hint"] = "疑似精装壳子ASN/跨区洗白假双ISP"
-                elif any(a in NON_RES_BACKBONE_ASNS for a in net_asns) or has_lease_tag or org_consistent is False:
-                    out["archetype_hint"] = "疑似骨干/机房转租静态ISP"
-                else:
-                    out["archetype_hint"] = "数据中心/云基础设施"
-            elif label == "疑似移动接入":
-                out["archetype_hint"] = "原生移动/蜂窝运营商接入"
+        )
+
+        # High confidence ("高") strictly for multi-source corroborated carrier lineage
+        kb_supports_high = bool(kb_match) and (
+            (label == "疑似移动接入" and kb_match["status"] == "in_market_consumer_mobile")
+            or (label == "疑似宽带接入" and kb_match["status"] == "in_market_consumer_fixed")
+            or (label == "疑似机房或托管" and kb_match["status"] == "cloud_datacenter")
+        )
+        fcrdns_ok_for_high = (
+            label != "疑似宽带接入" or (fcrdns.get("status") == "ok" and fcrdns.get("verified") is True)
+        )
+        if (len(non_ping0) >= 3 and kb_supports_high and org_consistent is True
+                and not conflicts and not effective_gaps and not has_unverified_ptr_gap
+                and not caution and fcrdns_ok_for_high):
+            conf = "高"
+            reasons.append("高置信度仅代表运营商网络归属已获多源一致验证，不证明物理独享、实际入户或平台可用性")
+        elif len(non_ping0) >= 2 and not conflicts and not effective_gaps and not caution:
+            conf = "中"
+        else:
+            conf = "低"
+
+        out = _axis(label, conf, reasons)
+        if label == "疑似机房或托管":
+            if rr.get("rir_mismatch") or meta.get("peeringdb_spoof_suspected") or rr.get("country_mismatch"):
+                out["archetype_hint"] = "疑似精装壳子ASN/跨区洗白假双ISP"
+            elif is_wholesale or has_lease_tag or org_consistent is False:
+                out["archetype_hint"] = "疑似骨干/机房转租静态ISP"
             else:
-                if segment.get("detected_slicing") or pc_type == "business" or has_static_tag:
-                    out["archetype_hint"] = "原生运营商企业固定线路/疑似切段VPS（待核实独享性）"
-                elif nb_type == "dynamic" and org_consistent is not False and not conflicts:
-                    out["archetype_hint"] = "疑似原生消费宽带（同段呈动态命名）"
-                else:
-                    out["archetype_hint"] = "运营商宽带接入（未区分家宽与商宽）"
-            out["meta"] = meta
-            return out
+                out["archetype_hint"] = "数据中心/云基础设施"
+        elif label == "疑似移动接入":
+            out["archetype_hint"] = "原生移动/蜂窝运营商接入"
+        else:
+            if segment.get("detected_slicing") or pc_type == "business" or has_static_tag:
+                out["archetype_hint"] = "原生运营商企业固定线路/疑似切段VPS（待核实独享性）"
+            elif nb_type == "dynamic" and org_consistent is not False and not conflicts:
+                out["archetype_hint"] = "疑似原生消费宽带（同段呈动态命名）"
+            else:
+                out["archetype_hint"] = "运营商宽带接入（未区分家宽与商宽）"
+        out["meta"] = meta
+        return out
 
     reasons.append("现有信号不足以区分家庭接入、企业线路与托管用途")
     out = _axis("证据不足", "低", reasons)
@@ -575,7 +667,7 @@ def _evaluate_risk(r: dict, conflicts: List[str], gaps: List[str], signals: dict
     category = {"vpn": "VPN", "tor": "Tor 出口"}.get(pc_kind, broad)
     flag(category, "proxycheck", pc.get("proxy"))
     pc_risk = pc.get("risk")
-    if isinstance(pc_risk, (int, float)) and pc_risk >= 66:
+    if isinstance(pc_risk, (int, float)) and not isinstance(pc_risk, bool) and pc_risk >= 66:
         flag("高风险评级", "proxycheck", True)
 
     flag(broad, "ip-api", _record(r, "ip_api").get("proxy"))
@@ -596,11 +688,13 @@ def _evaluate_risk(r: dict, conflicts: List[str], gaps: List[str], signals: dict
     if _record(r, "greynoise").get("classification") == "malicious":
         flag("滥用", "GreyNoise", True)
 
-    # China-outbound shared-exit & risk telemetry (distinct from global abuse lists,
-    # never echoing raw untrusted HTML text).
+    # 3-state China-outbound shared-exit & risk telemetry (never echoing untrusted text)
     cleanip = _record(r, "cleanip_cn_telemetry")
-    airport_val = cleanip.get("airport_text") or cleanip.get("airport_flag")
-    if isinstance(airport_val, str) and _POS_AIRPORT_RE.search(airport_val):
+    airport_status = cleanip.get("airport_status")
+    if airport_status not in ("yes", "no", "unknown"):
+        raw_air = cleanip.get("airport_text") or cleanip.get("airport_flag") or ""
+        airport_status = parse_cleanip_airport_status(raw_air)
+    if airport_status == "yes":
         flag("中文出海共享遥测", "CleanIP", True)
         reasons.append("CleanIP 标示机场/共享节点遥测（仅反映中文出海代理池观测，非全球黑名单）")
     elif cleanip.get("estimated_devices"):
@@ -608,13 +702,22 @@ def _evaluate_risk(r: dict, conflicts: List[str], gaps: List[str], signals: dict
 
     ping0 = _record(r, "ping0_cn_telemetry")
     p0_share = str(ping0.get("shared_users") or "")
-    p0_risk = str(ping0.get("risk") or "")
-    m_p0_pct = re.match(r"\s*(\d+)%", p0_risk)
-    if re.search(r"极度风险|高风险|\b[1-9]\d{3,}\b", p0_share):
+    p0_min = ping0.get("shared_users_min")
+    p0_tier = ping0.get("shared_users_tier")
+    if p0_min is None and p0_tier is None and p0_share:
+        p0_min, p0_tier = parse_ping0_sharing(p0_share)
+    is_p0_high_share = (
+        (type(p0_min) is int and p0_min >= 1000)
+        or p0_tier in ("极度风险", "高风险")
+    )
+    if is_p0_high_share:
         flag("中文出海共享遥测", "Ping0", True)
         reasons.append("Ping0 网页遥测显示高共享等级（仅反映中文出海共享观测，无法据此确认精确人数）")
     elif p0_share:
         reasons.append("Ping0 网页含共享人数估计，无法据此确认精确人数或独享性")
+
+    p0_risk = str(ping0.get("risk") or "")
+    m_p0_pct = re.match(r"\s*(\d+)%", p0_risk)
     if m_p0_pct and int(m_p0_pct.group(1)) >= 60:
         flag("中文出海风控遥测", "Ping0", True)
         reasons.append("Ping0 网页风控值偏高（仅反映中文出海站点评分，不等同于共享人数或全球黑名单）")

@@ -81,11 +81,28 @@ their parent RIR directly and are never claimed as separate lookups.
    - *Public-DoH Restricted* (`zen`, `pbl`, `barracudacentral`): NXDOMAIN or
      `127.255.255.254` via `dns.google` is marked `unknown (restricted)`, never
      counted as `not_listed`.
-6. **HTTP 404 Semantics**: Shodan InternetDB, GreyNoise, and PeeringDB HTTP 404
-   mean "not indexed / no observed noise" (`source_status: empty`), not an error.
+6. **Verified HTTP 404 & WHOIS Truncation Semantics**: Shodan InternetDB and
+   GreyNoise HTTP 404 responses are promoted to `source_status: empty` **only**
+   when the JSON response body confirms an unindexed/unobserved IP
+   (`"No information available"`, `"not observed"`, or `noise: false`); generic
+   proxy/gateway HTML 404s stay `error`. PeeringDB empty `data: []` maps to
+   `empty`. Partial WHOIS/RWHOIS responses cut short by timeout or byte limits
+   are recorded as `partial`.
 7. **Routing History vs Transfer History**: `routing_history` (since 2015)
    shows BGP announcements; `transfer_history` shows documented RIR transfers.
    An origin ASN change alone never proves ownership transfer or leasing.
+8. **Country × ASN × Carrier × Role KB & Confidence Boundaries**:
+   - Carrier identity is bound to `(ASN, market, business_role)` in
+     `carrier_kb.py` rather than bare brand substrings — eliminating false
+     positives (e.g., `Spectrum Medical` != Charter Spectrum), separating global
+     wholesale transit (`AS2914` NTT Global) from domestic consumer telecoms
+     (`AS4713` NTT OCN), and flagging out-of-market carrier announcements.
+   - Lineage confidence uses three tiers (`低` / `中` / `高`). `高` is strictly
+     bounded to multi-source (`>= 3` non-Ping0) corroborated in-market consumer
+     carrier or cloud lineage with verified ASN-vs-RDAP org consistency, zero
+     conflicts/gaps/caution flags (and `FCrDNS=true` for fixed broadband; mixed
+     home+corporate carriers never exceed `中`). It attests **carrier network
+     lineage only**, never physical exclusivity or platform acceptance.
 
 ---
 

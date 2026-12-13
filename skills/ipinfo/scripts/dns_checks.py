@@ -1,4 +1,4 @@
-"""Offline DNSBL, FCrDNS, and /24 PTR geometry/classification helpers.
+"""Offline DNSBL, DoH PTR, FCrDNS, and /24 PTR geometry/classification helpers.
 
 Python 3.8+, standard library only. Zero network I/O in this module.
 """
@@ -7,14 +7,17 @@ import ipaddress
 import re
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+try:
+    from .carrier_kb import CONSUMER_PTR_DOMAINS, HOSTING_PTR_DOMAINS
+except ImportError:
+    from carrier_kb import CONSUMER_PTR_DOMAINS, HOSTING_PTR_DOMAINS
+
 _ZEN = "zen.spamhaus.org"
 _PBL = "pbl.spamhaus.org"
 _BRBL = "b.barracudacentral.org"
 _TOR = "torexit.dan.me.uk"
 _POLICY_CODES = frozenset({"127.0.0.10", "127.0.0.11"})
 
-# Exact valid A-record return codes per zone (10 zones, zero dead SORBS).
-# Tiers distinguish attack/abuse lists from mail/range-collateral, policy, and Tor lists.
 DNSBL_SPECS: Dict[str, Dict[str, Any]] = {
     _ZEN: {
         "tier": "abuse",
@@ -83,23 +86,6 @@ MULTI_PART_SLDS = frozenset({
     "co", "com", "net", "org", "ne", "or", "ac", "go", "gov", "edu", "res", "ad", "gr",
 })
 
-# Curated hosting / cloud / VPS / wholesale transit PTR domains.
-_HOSTING_PTR_DOMAINS = frozenset({
-    "amazonaws.com", "googleusercontent.com", "bc.googleusercontent.com",
-    "your-server.de", "hetzner.com", "hetzner.cloud",
-    "vultrusercontent.com", "vultr.com", "choopa.net",
-    "linode.com", "linodeusercontent.com", "ip.linodeusercontent.com",
-    "ovh.net", "ovh.ca", "ovh.us", "kimsufi.com",
-    "contaboserver.net", "contabo.host", "leaseweb.net", "leaseweb.com",
-    "digitaloceanspaces.com", "azure.com", "cloudapp.net", "akamaitechnologies.com",
-    "scaleway.com", "online.net", "poneytelecom.eu", "ionos.com", "upcloud.host",
-    "alicloudecs.com", "aliyun.com", "tencentcloud.com", "myqcloud.com",
-    "oraclecloud.com", "secureserver.net", "servers.com", "psychz.net",
-    "quadranet.com", "colocrossing.com", "as9009.net", "m247.com", "m247.ro",
-    "datapacket.com", "cdn77.com", "zenlayer.net", "globalcapacity.com",
-    "cogentco.com", "he.net", "hostwindsdns.com",
-})
-
 _ANON_PTR_TOKENS = frozenset({
     "vpn", "proxy", "proxies", "tor", "exit", "relay", "socks", "shadowsocks", "wireguard",
 })
@@ -122,17 +108,6 @@ _STATIC_PTR_TOKENS = frozenset({
 })
 _MAIL_PTR_TOKENS = frozenset({"mail", "smtp", "mx", "mta", "email", "webmail"})
 
-_CONSUMER_PTR_DOMAINS = frozenset({
-    "comcast.net", "res.rr.com", "verizon.net", "sbcglobal.net", "att.net",
-    "cox.net", "charter.com", "btopenworld.com", "btcentralplus.com",
-    "virginmedia.com", "t-ipconnect.de", "orange.fr", "proxad.net",
-    "kpn.net", "ziggo.nl", "ocn.ne.jp", "bbtec.net", "au-net.ne.jp",
-    "home.ne.jp", "mesh.ad.jp", "so-net.ne.jp", "nuro.jp",
-    "hkcable.com.hk", "netvigator.com", "hkbn.net", "hinet.net",
-    "kornet.net", "skbroadband.com", "telstra.net", "optusnet.com.au",
-    "virtua.com.br", "telmex.net.mx",
-})
-
 
 def _valid_rr(row: Any, rtype: int, zone: Optional[str] = None, expected: Optional[str] = None) -> bool:
     if not isinstance(row, dict):
@@ -148,6 +123,48 @@ def _valid_rr(row: Any, rtype: int, zone: Optional[str] = None, expected: Option
     if zone is not None and not norm.endswith("." + zone):
         return False
     return expected is None or norm == expected
+
+
+def parse_doh_ptr_payload(ip: str, payload: Any) -> Tuple[str, Optional[str]]:
+    """Parse a dns.google DoH PTR (type=12) response cleanly without OS NetBIOS delays."""
+    try:
+        expected = ipaddress.ip_address(ip).reverse_pointer.lower()
+    except ValueError:
+        return "unknown", None
+    data = payload if isinstance(payload, dict) else {}
+    if "error" in data:
+        return "unknown", None
+    status = data.get("Status")
+    if type(status) is not int or data.get("TC"):
+        return "unknown", None
+    questions = data.get("Question")
+    if questions is not None:
+        if not (isinstance(questions, list) and len(questions) == 1
+                and _valid_rr(questions[0], 12, expected=expected)):
+            return "unknown", None
+    if status == 3:
+        return "empty", None
+    if status != 0:
+        return "unknown", None
+    records = data.get("Answer")
+    if not records:
+        return "empty", None
+    if not isinstance(records, list):
+        return "unknown", None
+    valid_names = {expected}
+    for row in records:
+        if not isinstance(row, dict) or not isinstance(row.get("data"), str):
+            continue
+        rname = str(row.get("name", "")).rstrip(".").lower()
+        if rname and rname not in valid_names:
+            continue
+        if row.get("type") == 5:
+            valid_names.add(row["data"].rstrip(".").lower())
+        elif row.get("type") == 12:
+            host = row["data"].strip().rstrip(".")
+            if host and host != ip:
+                return "ok", host
+    return "empty", None
 
 
 def classify_dnsbl(zone: str, payload: Any, expected_name: Optional[str] = None) -> Dict[str, Any]:
@@ -321,7 +338,6 @@ def classify_ptr_host(hostname: Optional[str]) -> Tuple[str, List[str]]:
     parts = low.split(".")
     last3 = ".".join(parts[-3:]) if len(parts) >= 3 else low
 
-    # Strip base domain before tokenizing host labels; trim leading/trailing digits on tokens.
     prefix = low[: -len(base)].rstrip(".") if low.endswith("." + base) else low
     raw_toks = [t for t in re.split(r"[.\-_]+", prefix) if t]
     toks = set()
@@ -333,7 +349,7 @@ def classify_ptr_host(hostname: Optional[str]) -> Tuple[str, List[str]]:
 
     if toks & _ANON_PTR_TOKENS:
         return "anon", sorted(toks & _ANON_PTR_TOKENS)
-    if base in _HOSTING_PTR_DOMAINS or last3 in _HOSTING_PTR_DOMAINS:
+    if base in HOSTING_PTR_DOMAINS or last3 in HOSTING_PTR_DOMAINS:
         return "hosting", [base]
     if toks & _MOBILE_PTR_TOKENS:
         return "mobile", sorted(toks & _MOBILE_PTR_TOKENS)
@@ -343,7 +359,7 @@ def classify_ptr_host(hostname: Optional[str]) -> Tuple[str, List[str]]:
         return "dynamic", sorted(toks & _DYNAMIC_PTR_TOKENS)
     if toks & _STATIC_PTR_TOKENS:
         return "static", sorted(toks & _STATIC_PTR_TOKENS)
-    if base in _CONSUMER_PTR_DOMAINS:
+    if base in CONSUMER_PTR_DOMAINS or last3 in CONSUMER_PTR_DOMAINS:
         return "dynamic", [base]
     if toks & _MAIL_PTR_TOKENS:
         return "mail", sorted(toks & _MAIL_PTR_TOKENS)
@@ -390,8 +406,6 @@ def summarize_slash24_ptrs(
     if dominant_base and base_counts[dominant_base] >= 8 and base_counts[dominant_base] * 2 > len(present):
         custom_ptrs = [(i, host) for i, host in present if ptr_base_domain(host) != dominant_base]
 
-    # Neighborhood majority profiling (inspired by /24 PTR majority classification):
-    # Require >= 32 named hosts and > 50% share in one category to classify the /24.
     named = len(present)
     neighborhood_type = "unknown"
     neighborhood_ratio = 0.0

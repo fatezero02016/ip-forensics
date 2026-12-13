@@ -26,18 +26,27 @@ _RDAP_OBJECT_SCHEMA = {
     "name": str,
     "type": str,
     "handle": str,
+    "remarks": "str_list",
     "entities": ("dict_list", _RDAP_ENTITY_SCHEMA),
 }
+_VALID_STATES = frozenset({"ok", "empty", "unknown", "error", "partial", "skipped"})
 SCHEMA = {
     "ptr": str,
     "fcrdns": {"status": str, "verified": bool},
+    "claimed_country": str,
+    "source_status": "source_status_map",
     "ip_rdap": _RDAP_OBJECT_SCHEMA,
     "ip_rdap_parents": ("dict_list", _RDAP_OBJECT_SCHEMA),
     "rwhois_output": str,
     "as_overview": {"holder": str},
     "network_info": {"asns": "asn_list"},
     "peeringdb": {"info_type": str, "ix_count": int, "fac_count": int},
-    "region_routing": {"rir_mismatch": bool, "country_mismatch": bool},
+    "region_routing": {
+        "rir_mismatch": bool,
+        "country_mismatch": bool,
+        "registry_country": str,
+        "geo_country": str,
+    },
     "deep_slash24_ptr": {"detected_slicing": str, "neighborhood_type": str, "neighborhood_ratio": float},
     "proxycheck": {"type": str},
     "ip_api": {"hosting": bool, "mobile": bool},
@@ -56,6 +65,14 @@ def _validate(data, schema, path):
         child = path + "." + field
         if isinstance(expected, dict):
             _validate(value, expected, child)
+        elif expected == "source_status_map":
+            if not isinstance(value, dict):
+                raise ValueError(child + " 应为来源状态映射对象")
+            for src_key, src_val in value.items():
+                if not isinstance(src_key, str) or not src_key:
+                    raise ValueError(child + " 来源键应为非空字符串")
+                if not isinstance(src_val, dict) or set(src_val) != {"state"} or src_val["state"] not in _VALID_STATES:
+                    raise ValueError(f"{child}.{src_key} 仅允许包含合法 state 字段")
         elif expected == "asn_list":
             if not isinstance(value, list) or not all(
                 (type(item) is int and item > 0) or (isinstance(item, str) and item.isdigit())

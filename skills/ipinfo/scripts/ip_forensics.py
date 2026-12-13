@@ -3,8 +3,9 @@
 
 Python 3.8+, standard library only, zero required API keys.
 Supports IPv4 full 5-layer forensics (RIR/NIR/RWHOIS, BGP/RPKI/PeeringDB,
-DoH DNSBL/FCrDNS, multi-source reputation, optional --deep /24 PTR geometry &
-neighborhood profiling) plus IPv6 basic registration, FCrDNS, and RIPEstat history.
+Country x Carrier x Role KB, DoH DNSBL/PTR/FCrDNS, multi-source reputation,
+optional --deep /24 PTR geometry & neighborhood profiling) plus IPv6 basic
+registration, FCrDNS, and RIPEstat history.
 """
 
 import argparse
@@ -28,6 +29,7 @@ if __package__:
     from .dns_checks import (
         DNSBLS,
         classify_dnsbl,
+        parse_doh_ptr_payload,
         summarize_dnsbl,
         summarize_slash24_ptrs,
         verify_fcrdns_payload,
@@ -39,11 +41,16 @@ if __package__:
         render_markdown,
         render_table,
     )
-    from .verdict_engine import build_verdict
+    from .verdict_engine import (
+        build_verdict,
+        parse_cleanip_airport_clause,
+        parse_ping0_sharing,
+    )
 else:
     from dns_checks import (
         DNSBLS,
         classify_dnsbl,
+        parse_doh_ptr_payload,
         summarize_dnsbl,
         summarize_slash24_ptrs,
         verify_fcrdns_payload,
@@ -55,7 +62,11 @@ else:
         render_markdown,
         render_table,
     )
-    from verdict_engine import build_verdict
+    from verdict_engine import (
+        build_verdict,
+        parse_cleanip_airport_clause,
+        parse_ping0_sharing,
+    )
 
 VERSION = "1.5.0"
 UA_BROWSER = (
@@ -63,11 +74,8 @@ UA_BROWSER = (
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 UA_API = "curl/8.0"
-# Shared process-wide concurrency guard respecting RIPEstat usage limits (<=8 concurrent).
 _RIPE_SLOTS = BoundedSemaphore(8)
 
-# 9 official NIR mappings: 4 with additional independent lookups (JP/KR/TW/BR)
-# and 5 transparent RIR mirrors (CN/ID/VN/IN -> APNIC, MX -> LACNIC).
 NIR_MAP: Dict[str, Dict[str, str]] = {
     "JP": {"nir": "JPNIC", "rir": "APNIC", "whois": "whois.nic.ad.jp", "mode": "jpnic"},
     "KR": {
@@ -124,7 +132,6 @@ _COUNTRY_NAMES = {
 
 
 def decode_whois_bytes(raw: bytes, hint_country: str = "") -> str:
-    """Decode raw WHOIS bytes across UTF-8, Latin-1 (BR/EU/LATAM), CP949 (KR), EUC-JP (JP)."""
     try:
         return raw.decode("utf-8")
     except UnicodeDecodeError:
@@ -176,7 +183,12 @@ def http_get_full(
                 resp.read().decode("utf-8", errors="replace"),
             )
     except urllib.error.HTTPError as e:
-        return e.code, url, f"HTTP Error {e.code}: {e.reason}"
+        err_body = ""
+        try:
+            err_body = e.read(4096).decode("utf-8", errors="replace").strip()
+        except Exception:
+            pass
+        return e.code, url, err_body or f"HTTP Error {e.code}: {e.reason}"
     except Exception as e:
         return -1, url, f"ERROR: {e}"
 
@@ -198,7 +210,11 @@ def fetch_json(url: str, timeout: int = 15) -> Dict[str, Any]:
             api_ua=True,
         )
     if st != 200:
-        return {"_status": st, "_url": final_url, "error": body}
+        err_msg = body if body.startswith(("HTTP Error", "ERROR:")) else f"HTTP Error {st}: {body[:200]}"
+        out: Dict[str, Any] = {"_status": st, "_url": final_url, "error": err_msg}
+        if body and not body.startswith("ERROR:"):
+            out["_error_body"] = body[:2048]
+        return out
     try:
         data = json.loads(body)
         if isinstance(data, dict):
@@ -214,57 +230,66 @@ def doh_resolve(name: str, qtype: str = "A") -> Dict[str, Any]:
     return fetch_json(url, timeout=10)
 
 
-def tcp_whois(
+def tcp_whois_ex(
     host: str, port: int, query: str, timeout: int = 10, hint_country: str = ""
-) -> str:
+) -> Tuple[str, Optional[str]]:
+    """Query WHOIS and report whether output was truncated by timeout or byte limit."""
     deadline = time.monotonic() + timeout
     max_bytes = 131072
+    trunc_reason: Optional[str] = None
     try:
         with socket.create_connection((host, port), timeout=timeout) as sock:
             sock.sendall((query + "\r\n").encode("utf-8"))
             chunks: List[bytes] = []
             received = 0
+            completed = False
             while received < max_bytes:
                 rem = deadline - time.monotonic()
                 if rem <= 0:
                     if not chunks:
-                        return "ERROR: WHOIS timeout"
+                        return "ERROR: WHOIS timeout", None
+                    trunc_reason = "WHOIS response truncated by deadline"
                     break
                 sock.settimeout(min(5, rem))
                 try:
                     data = sock.recv(min(4096, max_bytes - received))
                     if not data:
+                        completed = True
                         break
                     chunks.append(data)
                     received += len(data)
                 except socket.timeout:
                     if not chunks:
-                        return "ERROR: WHOIS timeout"
+                        return "ERROR: WHOIS timeout", None
+                    trunc_reason = "WHOIS response truncated by timeout"
                     break
-            return decode_whois_bytes(b"".join(chunks), hint_country=hint_country)
+            if not completed and received >= max_bytes and trunc_reason is None:
+                trunc_reason = "WHOIS response truncated at byte limit"
+            return decode_whois_bytes(b"".join(chunks), hint_country=hint_country), trunc_reason
     except Exception as e:
-        return f"ERROR: {e}"
+        return f"ERROR: {e}", None
 
 
-def rwhois_query(host: str, port: int, query: str, timeout: int = 10) -> str:
-    """Follow an RWHOIS referral strictly on TCP:4321 with DoH-first SSRF protection.
+def tcp_whois(
+    host: str, port: int, query: str, timeout: int = 10, hint_country: str = ""
+) -> str:
+    return tcp_whois_ex(host, port, query, timeout=timeout, hint_country=hint_country)[0]
 
-    Uses DoH before OS getaddrinfo so local TUN Fake-IP (198.18.0.0/15) does not
-    break legitimate public RWHOIS servers, while still refusing private/loopback
-    targets, validating DoH Question/CNAME chains, and capping time and bytes.
-    """
+
+def rwhois_query_ex(host: str, port: int, query: str, timeout: int = 10) -> Tuple[str, Optional[str]]:
+    """Follow TCP:4321 RWHOIS referral with DoH-first SSRF protection & truncation tracking."""
     if port != 4321 or not isinstance(host, str):
-        return "ERROR: unsupported RWHOIS referral"
+        return "ERROR: unsupported RWHOIS referral", None
     host = host.strip()
     target_ip: Optional[str] = None
     try:
         literal = ipaddress.ip_address(host.strip("[]"))
         if not is_public(literal):
-            return "ERROR: non-public RWHOIS referral"
+            return "ERROR: non-public RWHOIS referral", None
         target_ip = str(literal)
     except ValueError:
         if not re.fullmatch(r"[a-zA-Z0-9.-]{1,253}", host):
-            return "ERROR: unsupported RWHOIS referral"
+            return "ERROR: unsupported RWHOIS referral", None
 
     try:
         if not target_ip:
@@ -297,7 +322,7 @@ def rwhois_query(host: str, port: int, query: str, timeout: int = 10) -> str:
                         except ValueError:
                             continue
                         if not is_public(addr):
-                            return "ERROR: non-public RWHOIS referral"
+                            return "ERROR: non-public RWHOIS referral", None
                         found.append(str(addr))
                 if found:
                     target_ip = found[0]
@@ -307,11 +332,13 @@ def rwhois_query(host: str, port: int, query: str, timeout: int = 10) -> str:
                 if not addresses or any(
                     not is_public(ipaddress.ip_address(item[4][0])) for item in addresses
                 ):
-                    return "ERROR: non-public RWHOIS referral"
+                    return "ERROR: non-public RWHOIS referral", None
                 target_ip = addresses[0][4][0]
 
         deadline = time.monotonic() + timeout
         max_bytes = 65536
+        trunc_reason: Optional[str] = None
+        completed = False
         with socket.create_connection((target_ip, port), timeout=timeout) as sock:
             sock.settimeout(min(3, max(0.5, deadline - time.monotonic())))
             try:
@@ -324,22 +351,35 @@ def rwhois_query(host: str, port: int, query: str, timeout: int = 10) -> str:
             while received < max_bytes:
                 rem = deadline - time.monotonic()
                 if rem <= 0:
+                    trunc_reason = "RWHOIS response truncated by deadline"
                     break
                 sock.settimeout(min(5, rem))
                 try:
                     data = sock.recv(min(4096, max_bytes - received))
                     if not data:
+                        completed = True
                         break
                     received += len(data)
                     txt = decode_whois_bytes(data)
                     chunks.append(txt)
                     if "%ok" in txt or "%error" in txt:
+                        completed = True
                         break
                 except socket.timeout:
+                    trunc_reason = "RWHOIS response truncated by timeout"
                     break
-            return "".join(chunks).strip()
+            if not completed and received >= max_bytes and trunc_reason is None:
+                trunc_reason = "RWHOIS response truncated at byte limit"
+            out = "".join(chunks).strip()
+            if not out and trunc_reason:
+                return "ERROR: RWHOIS timeout", None
+            return out, (trunc_reason if not completed else None)
     except Exception as e:
-        return f"ERROR: {e}"
+        return f"ERROR: {e}", None
+
+
+def rwhois_query(host: str, port: int, query: str, timeout: int = 10) -> str:
+    return rwhois_query_ex(host, port, query, timeout=timeout)[0]
 
 
 def strip_html(html_text: str) -> str:
@@ -348,8 +388,7 @@ def strip_html(html_text: str) -> str:
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
-def ptr_observation(ip: str) -> Tuple[str, Optional[str]]:
-    """Separate negative PTR replies (empty) from transient DNS failures (unknown)."""
+def _os_ptr_observation(ip: str) -> Tuple[str, Optional[str]]:
     try:
         name = socket.gethostbyaddr(ip)[0]
         return ("ok", name) if name and name != ip else ("unknown", None)
@@ -363,6 +402,24 @@ def ptr_observation(ip: str) -> Tuple[str, Optional[str]]:
         return "unknown", None
     except (OSError, UnicodeError):
         return "unknown", None
+
+
+def ptr_observation(ip: str) -> Tuple[str, Optional[str]]:
+    """Prefer public DoH PTR (fast, immune to Windows NetBIOS & Fake-IP); OS fallback on transport error."""
+    try:
+        rev = ipaddress.ip_address(ip).reverse_pointer
+    except ValueError:
+        return "unknown", None
+    try:
+        payload = doh_resolve(rev, "PTR")
+    except (OSError, ValueError):
+        payload = {"error": "DoH transport error", "_status": -1}
+    if isinstance(payload, dict) and "error" not in payload:
+        return parse_doh_ptr_payload(ip, payload)
+    # Fall back to OS resolver only on transport/mocked errors, never on DoH 429/5xx rate limits.
+    if isinstance(payload, dict) and payload.get("_status") in (None, -1):
+        return _os_ptr_observation(ip)
+    return "unknown", None
 
 
 def infer_rir_from_url_or_text(text: str) -> Optional[str]:
@@ -414,7 +471,11 @@ def _country(value: Any) -> str:
 
 
 def _extract_rdap_entity_country(summary: dict) -> str:
+    """Extract fallback country ONLY from entities with explicit role='registrant'."""
     for ent in _records(summary.get("entities")):
+        roles = {str(x).lower() for x in (ent.get("roles") or []) if isinstance(x, str)}
+        if "registrant" not in roles:
+            continue
         for adr in ent.get("adr") or []:
             cand = ""
             if isinstance(adr, list) and len(adr) >= 7 and isinstance(adr[6], str):
@@ -429,6 +490,38 @@ def _extract_rdap_entity_country(summary: dict) -> str:
             if cc:
                 return cc
     return ""
+
+
+def _parse_rdap_bounds(data: dict) -> Optional[Tuple[Any, Any]]:
+    try:
+        start = ipaddress.ip_address(data.get("startAddress"))
+        end = ipaddress.ip_address(data.get("endAddress"))
+        if start.version != end.version or start > end:
+            return None
+        return start, end
+    except (TypeError, ValueError):
+        return None
+
+
+def _valid_parent_rdap(target_addr: Any, child_bounds: Optional[Tuple[Any, Any]], parent_raw: dict, seen_keys: set) -> bool:
+    """Verify parent RDAP record is same IP version, contains target & child, and isn't duplicate."""
+    p_bounds = _parse_rdap_bounds(parent_raw)
+    if not p_bounds:
+        return False
+    p_start, p_end = p_bounds
+    if p_start.version != target_addr.version:
+        return False
+    if not (p_start <= target_addr <= p_end):
+        return False
+    if child_bounds is not None:
+        c_start, c_end = child_bounds
+        if not (p_start <= c_start and c_end <= p_end):
+            return False
+    key = (str(parent_raw.get("handle") or ""), str(p_start), str(p_end))
+    if key in seen_keys:
+        return False
+    seen_keys.add(key)
+    return True
 
 
 def extract_whois_country(raw: str) -> str:
@@ -507,11 +600,12 @@ def parse_whois_key_lines(text: str, keys: List[str], limit: int = 30) -> List[s
     return out
 
 
-def query_authoritative_rir_whois(rir: str, ip: str, hint_country: str = "") -> Tuple[str, str]:
+def query_authoritative_rir_whois(rir: str, ip: str, hint_country: str = "") -> Tuple[str, str, Optional[str]]:
     if rir not in RIR_WHOIS_SERVERS:
-        return "", "ERROR: unresolved RIR"
+        return "", "ERROR: unresolved RIR", None
     host, tmpl = RIR_WHOIS_SERVERS[rir]
-    return host, tcp_whois(host, 43, tmpl.format(ip=ip), hint_country=hint_country)
+    raw, trunc = tcp_whois_ex(host, 43, tmpl.format(ip=ip), hint_country=hint_country)
+    return host, raw, trunc
 
 
 def query_nir_details(country: str, ip: str) -> Dict[str, Any]:
@@ -523,9 +617,11 @@ def query_nir_details(country: str, ip: str) -> Dict[str, Any]:
     out: Dict[str, Any] = {"nir": info["nir"], "country": cc, "mode": mode}
 
     if mode == "jpnic":
-        jp_raw = tcp_whois("whois.nic.ad.jp", 43, f"{ip}/e", hint_country="JP")
+        jp_raw, trunc = tcp_whois_ex("whois.nic.ad.jp", 43, f"{ip}/e", hint_country="JP")
         if jp_raw.startswith("ERROR:"):
             out["whois_error"] = jp_raw
+        elif trunc:
+            out["whois_truncated"] = trunc
         out["whois_server"] = "whois.nic.ad.jp"
         out["records"] = parse_whois_key_lines(
             jp_raw,
@@ -543,9 +639,11 @@ def query_nir_details(country: str, ip: str) -> Dict[str, Any]:
                 limit=10,
             )
     elif mode == "kisa":
-        k_raw = tcp_whois("whois.kisa.or.kr", 43, ip, hint_country="KR")
+        k_raw, trunc = tcp_whois_ex("whois.kisa.or.kr", 43, ip, hint_country="KR")
         if k_raw.startswith("ERROR:"):
             out["whois_error"] = k_raw
+        elif trunc:
+            out["whois_truncated"] = trunc
         out["whois_server"] = "whois.kisa.or.kr"
         out["records"] = parse_whois_key_lines(
             k_raw,
@@ -557,9 +655,11 @@ def query_nir_details(country: str, ip: str) -> Dict[str, Any]:
     elif mode == "apnic_rdap_nir":
         out["nir_rdap"] = summarize_rdap(fetch_json(info["rdap"].format(ip=ip), timeout=10))
     elif mode == "registro_br":
-        br_raw = tcp_whois("whois.registro.br", 43, ip, hint_country="BR")
+        br_raw, trunc = tcp_whois_ex("whois.registro.br", 43, ip, hint_country="BR")
         if br_raw.startswith("ERROR:"):
             out["whois_error"] = br_raw
+        elif trunc:
+            out["whois_truncated"] = trunc
         out["whois_server"] = "whois.registro.br"
         out["records"] = parse_whois_key_lines(
             br_raw,
@@ -574,13 +674,12 @@ def query_nir_details(country: str, ip: str) -> Dict[str, Any]:
 
 
 def fetch_peeringdb(asn: str) -> Dict[str, Any]:
-    """Query public keyless PeeringDB net endpoint for an ASN."""
     raw = fetch_json(f"https://www.peeringdb.com/api/net?asn={asn}", timeout=10)
     if "error" in raw:
         return raw
     rows = _records(raw.get("data"))
     if not rows:
-        return {"_status": 404, "error": "no PeeringDB record for ASN"}
+        return {"_empty_record": True, "reason": "ASN not listed in PeeringDB"}
     net = rows[0]
     ix_count = net.get("ix_count")
     if ix_count is None and isinstance(net.get("netixlan_set"), list):
@@ -628,16 +727,18 @@ def verify_fcrdns(ip: str, ptr_host: Optional[str]) -> Dict[str, Any]:
 
 
 def scan_slash24_ptrs(ip: str) -> Dict[str, Any]:
-    """Scan all 256 /24 PTRs with a 32-probe dead-zone short-circuit."""
+    """Scan all 256 /24 PTRs over DoH with a 32-probe dead-zone short-circuit."""
     prefix3 = ".".join(ip.split(".")[:3])
     probe_indices = list(range(0, 256, 8))
     results: List[Optional[Tuple[str, Optional[str]]]] = [None] * 256
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=32) as ex:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=16) as ex:
         probe_obs = list(ex.map(lambda i: ptr_observation(f"{prefix3}.{i}"), probe_indices))
         for idx, obs in zip(probe_indices, probe_obs):
             results[idx] = obs
-        if all(st == "unknown" for st, _ in probe_obs):
+        unknown_probes = sum(1 for st, _ in probe_obs if st == "unknown")
+        present_probes = sum(1 for _, host in probe_obs if host is not None)
+        if present_probes == 0 and unknown_probes >= 28:
             return summarize_slash24_ptrs(prefix3, probe_obs, dead_reverse_zone=True)
         rest_indices = [i for i in range(256) if results[i] is None]
         rest_obs = list(ex.map(lambda i: ptr_observation(f"{prefix3}.{i}"), rest_indices))
@@ -660,23 +761,27 @@ def fetch_cleanip(ip: str) -> Dict[str, Any]:
     if m_score:
         out["score"] = int(m_score.group(1))
     m_dev = re.search(r"估计设备数\s*·\s*([^\s]+(?:\s*台)?)", txt)
-    if m_dev:
-        out["estimated_devices"] = m_dev.group(1)
+    if m_dev and m_dev.group(1).strip():
+        out["estimated_devices"] = m_dev.group(1).strip()
     m_grade = re.search(r"覆盖置信度\s*\d+%\s*AI\s*(\d+)\s*([A-F]\+?)\s*/\s*100", txt)
     if m_grade:
         out["score"] = int(m_grade.group(1))
         out["grade"] = m_grade.group(2)
-    m_air = re.search(r"(?<!非)(?<!不是)(?<!并非)(?<!未发现)(?<!无)机场节点[^。]{0,120}。", txt)
-    if m_air:
-        out["airport_text"] = m_air.group(0)
-    elif re.search(r"(?<!非)(?<!不是)(?<!并非)(?<!未发现)(?<!无)机场节点", txt):
-        out["airport_text"] = "机场节点"
-    m_gen = re.search(r"报告生成\s*·\s*([0-9\-:\sUTC]+)", txt)
-    if m_gen:
+
+    air_status, air_clause = parse_cleanip_airport_clause(txt)
+    if air_status in ("yes", "no"):
+        out["airport_status"] = air_status
+        if air_status == "yes" and air_clause:
+            out["airport_text"] = air_clause
+
+    m_gen = re.search(r"报告生成\s*·\s*([0-9]{4}-[0-9]{2}-[0-9]{2}[0-9\-:\sUTC]*)", txt)
+    if m_gen and m_gen.group(1).strip():
         out["generated_at"] = m_gen.group(1).strip()
     m_same = re.search(r"同一网段\s+([0-9./]+).*?同一运营网络", txt)
     if m_same:
-        out["same_slash24_scores"] = re.findall(r"(\d+\.\d+\.\d+\.\d+)\s+\S+\s+(\d+)", m_same.group(0))[:10]
+        neighbors = re.findall(r"(\d+\.\d+\.\d+\.\d+)\s+\S+\s+(\d+)", m_same.group(0))[:10]
+        if neighbors:
+            out["same_slash24_scores"] = neighbors
     return out
 
 
@@ -691,17 +796,24 @@ def fetch_ping0(ip: str) -> Dict[str, Any]:
     m_type = re.search(r"IP 类型.{0,12}?(家庭宽带 IP|IDC机房 IP|数据中心 IP|商宽 IP)", txt)
     if m_type:
         out["ip_type"] = m_type.group(1)
-    m_risk = re.search(r"风控值[^0-9]{0,20}([0-9]+%\s*[^\s]{1,12})", txt)
+    # Bounded risk regex so adjacent field labels like '共享人数' are never swallowed.
+    m_risk = re.search(r"风控值[^0-9]{0,20}([0-9]+%(?:\s*(?:极度风险|高风险|中风险|低风险|极低风险|风险))?)", txt)
     if m_risk:
         out["risk"] = m_risk.group(1).strip()
     m_native = re.search(r"原生 IP.{0,12}?(原生 IP|广播 IP)", txt)
     if m_native:
         out["native"] = m_native.group(1)
-    m_share = re.search(r"共享人数[^0-9]{0,20}([0-9][0-9\-\+\s]{0,12}\([^)]+\))", txt)
+    m_share = re.search(r"共享人数[^0-9]{0,20}([0-9][0-9\-\+\s]{0,16}[(\（][^)\）]{1,40}[)\）])", txt)
     if m_share:
-        out["shared_users"] = m_share.group(1).strip()
+        share_raw = m_share.group(1).strip()
+        out["shared_users"] = share_raw
+        min_u, tier = parse_ping0_sharing(share_raw)
+        if min_u is not None:
+            out["shared_users_min"] = min_u
+        if tier is not None:
+            out["shared_users_tier"] = tier
     m_scenes = re.search(r"适用场景.{0,12}?(.{1,180}?)(?:关闭|ASN 历史)", txt)
-    if m_scenes:
+    if m_scenes and m_scenes.group(1).strip():
         out["scenarios"] = m_scenes.group(1).strip()
     return out
 
@@ -742,8 +854,8 @@ def fetch_iprisk(ip: str) -> Dict[str, Any]:
     if m_title:
         out["score"] = m_title.group(1)
         out["ip_type"] = m_title.group(2).strip()
-    m_chk = re.search(r"Checked[：:]\s*([0-9\-:\s]+)", txt)
-    if m_chk:
+    m_chk = re.search(r"Checked[：:]\s*([0-9]{4}-[0-9\-:\s]+)", txt)
+    if m_chk and m_chk.group(1).strip():
         out["checked_at"] = m_chk.group(1).strip()
     return out
 
@@ -754,7 +866,7 @@ def _status(r: dict, key: str, state: str, reason: str = "") -> None:
         entry["reason"] = str(reason)[:240]
         if state in ("error", "unknown", "partial"):
             text = entry["reason"].lower()
-            if re.search(r"timeout|timed out|10060|超时", text):
+            if re.search(r"timeout|timed out|10060|超时|deadline", text):
                 entry["cause"] = "timeout"
             elif re.search(r"\b429\b|rate.limit|quota|too many requests", text):
                 entry["cause"] = "rate_limited"
@@ -765,10 +877,36 @@ def _status(r: dict, key: str, state: str, reason: str = "") -> None:
     r["source_status"][key] = entry
 
 
-def _observe(r: dict, key: str, payload: Any, fields: tuple = (), empty_on_404: bool = False) -> dict:
+def _is_verified_404_empty(key: str, data: dict) -> bool:
+    """Confirm HTTP 404 is an explicit provider 'not indexed' JSON response, not a proxy/path error."""
+    if data.get("_status") != 404:
+        return False
+    raw_body = data.get("_error_body")
+    if not isinstance(raw_body, str) or not raw_body.strip():
+        return False
+    try:
+        parsed = json.loads(raw_body)
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(parsed, dict):
+        return False
+    if key == "greynoise":
+        msg = str(parsed.get("message") or "").lower()
+        return ("not observed" in msg or "not found" in msg
+                or parsed.get("noise") is False or parsed.get("riot") is False)
+    if key == "shodan_internetdb":
+        detail = str(parsed.get("detail") or "").lower()
+        return "no information available" in detail
+    return False
+
+
+def _observe(r: dict, key: str, payload: Any, fields: tuple = (), verify_404_empty: bool = False) -> dict:
     data = _dict(payload)
-    if empty_on_404 and data.get("_status") == 404:
-        _status(r, key, "empty", "no record (HTTP 404)")
+    if data.get("_empty_record") is True:
+        _status(r, key, "empty", data.get("reason") or "no record")
+        return {}
+    if verify_404_empty and _is_verified_404_empty(key, data):
+        _status(r, key, "empty", "confirmed no record (HTTP 404 JSON)")
         return {}
     if "error" in data or data.get("success") is False or data.get("status") in ("fail", "error", "denied"):
         _status(r, key, "error", data.get("error") or data.get("message") or data.get("status") or "source error")
@@ -779,10 +917,10 @@ def _observe(r: dict, key: str, payload: Any, fields: tuple = (), empty_on_404: 
             _status(r, key, "unknown", "response refers to another IP")
             return {}
     if key == "ip_rdap" and ("startAddress" in data or "endAddress" in data):
+        bounds = _parse_rdap_bounds(data)
         try:
-            start = ipaddress.ip_address(data.get("startAddress"))
-            end = ipaddress.ip_address(data.get("endAddress"))
-            if not start <= ipaddress.ip_address(r["ip"]) <= end:
+            target = ipaddress.ip_address(r["ip"])
+            if not bounds or bounds[0].version != target.version or not (bounds[0] <= target <= bounds[1]):
                 raise ValueError("unrelated RDAP range")
         except (TypeError, ValueError):
             _status(r, key, "unknown", "invalid or unrelated RDAP range")
@@ -790,7 +928,11 @@ def _observe(r: dict, key: str, payload: Any, fields: tuple = (), empty_on_404: 
     usable = (
         any(data.get(field) not in (None, "", [], {}) for field in fields)
         if fields
-        else any(k for k in data if not k.startswith("_") and k != "note")
+        else any(
+            data.get(k) not in (None, "", [], {})
+            for k in data
+            if not k.startswith("_") and k != "note"
+        )
     )
     if not usable:
         _status(r, key, "unknown", data.get("note") or "no usable fields")
@@ -890,7 +1032,7 @@ def _network_info(r: dict, payload: dict) -> dict:
     return {**info, "asns": clean, "prefix": prefix or None}
 
 
-def _whois_status(r: dict, name: str, raw: str) -> None:
+def _whois_status(r: dict, name: str, raw: str, trunc_reason: Optional[str] = None) -> None:
     lines = [line.strip() for line in raw.splitlines() if line.strip()]
     errors = [line for line in lines if re.match(r"^%?\s*error\b", line, re.I)]
     if errors:
@@ -898,6 +1040,8 @@ def _whois_status(r: dict, name: str, raw: str) -> None:
         _status(r, name, "error" if failed else "empty", failed or errors[0])
     elif not any(not line.startswith(("%", "#")) for line in lines):
         _status(r, name, "unknown", "empty WHOIS reply or notices only")
+    elif trunc_reason:
+        _status(r, name, "partial", trunc_reason)
     else:
         _status(r, name, "ok")
 
@@ -910,9 +1054,10 @@ def _select_nir(rir: Optional[str], country: str, raw: str) -> Tuple[str, Option
     return "", None
 
 
-def _collect_base(r: dict) -> Tuple[str, str, Optional[str]]:
+def _collect_base(r: dict) -> Tuple[str, str, str, Optional[str]]:
     ip = r["ip"]
-    ipv4 = r["ip_version"] == 4
+    target_addr = ipaddress.ip_address(ip)
+    ipv4 = target_addr.version == 4
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
         f_ptr = ex.submit(ptr_observation, ip)
         f_rdap = ex.submit(fetch_json, f"https://rdap.org/ip/{ip}", 12)
@@ -959,14 +1104,10 @@ def _collect_base(r: dict) -> Tuple[str, str, Optional[str]]:
             }
             r["geo_sources"] = {name: cc for name, cc in sources.items() if cc}
             if r["geo_sources"]:
-                # Majority geo consensus (preferring ipinfo/ip-api on tie)
                 counts: Dict[str, int] = {}
                 for cc in r["geo_sources"].values():
                     counts[cc] = counts.get(cc, 0) + 1
-                geo_country = max(
-                    r["geo_sources"].values(),
-                    key=lambda cc: counts[cc],
-                )
+                geo_country = max(r["geo_sources"].values(), key=lambda cc: counts[cc])
 
         if f_fc:
             r["fcrdns"] = f_fc.result()
@@ -992,9 +1133,14 @@ def _collect_base(r: dict) -> Tuple[str, str, Optional[str]]:
     record = _observe(r, "ip_rdap", raw, ("handle", "name", "startAddress", "country"))
     r["ip_rdap"] = summarize_rdap(raw)
 
+    # Validate parent RDAP chain: IP version, containment of target & child, and dedup.
     parents: List[dict] = []
     cur = record
-    for _ in range(2 if ipv4 else 0):
+    cur_bounds = _parse_rdap_bounds(record) if record else None
+    seen_keys = set()
+    if record and cur_bounds:
+        seen_keys.add((str(record.get("handle") or ""), str(cur_bounds[0]), str(cur_bounds[1])))
+    for _ in range(2 if (ipv4 and record) else 0):
         parent = next(
             (item.get("href") for item in _records(cur.get("links"))
              if item.get("rel") == "up" and isinstance(item.get("href"), str)),
@@ -1017,17 +1163,24 @@ def _collect_base(r: dict) -> Tuple[str, str, Optional[str]]:
                 err_reason = r["source_status"]["rdap_parents"].get("reason", "parent lookup incomplete")
                 _status(r, "rdap_parents", "partial", err_reason)
             break
+        if not _valid_parent_rdap(target_addr, cur_bounds, ok_parent, seen_keys):
+            _status(r, "rdap_parents", "partial" if parents else "unknown", "unrelated or invalid parent RDAP range")
+            break
         parents.append(summarize_rdap(nxt))
         cur = ok_parent
+        cur_bounds = _parse_rdap_bounds(ok_parent)
     r["ip_rdap_parents"] = parents
 
-    rdap_cc = _country(record.get("country")) or _extract_rdap_entity_country(r["ip_rdap"])
-    return rdap_cc, geo_country, ip_rir
+    # Strictly derive country ONLY from validated record (never from rejected RDAP).
+    rdap_cc = _country(record.get("country")) if record else ""
+    rdap_entity_cc = _extract_rdap_entity_country(r["ip_rdap"]) if (record and not rdap_cc) else ""
+    return rdap_cc, rdap_entity_cc, geo_country, ip_rir
 
 
 def _collect_ipv4(
     result: dict,
     rdap_country: str,
+    rdap_entity_country: str,
     geo_country: str,
     ip_rir: Optional[str],
     deep: bool,
@@ -1038,7 +1191,7 @@ def _collect_ipv4(
     prefix = ni.get("prefix")
     asns = ni.get("asns") or []
     asn = str(asns[0]) if asns else None
-    prelim_country = rdap_country or geo_country
+    prelim_country = rdap_country or geo_country or rdap_entity_country
     queried_registries = [f"{ip_rir} WHOIS/RDAP"] if ip_rir else []
     regional_rir = ip_rir
 
@@ -1050,7 +1203,7 @@ def _collect_ipv4(
         fut_rpki = ex.submit(fetch_json, f"https://stat.ripe.net/data/rpki-validation/data.json?resource={asn}&prefix={prefix}") if (asn and prefix) else None
         fut_rs = ex.submit(fetch_json, f"https://stat.ripe.net/data/routing-status/data.json?resource={prefix}") if prefix else None
         fut_lg = ex.submit(fetch_json, f"https://stat.ripe.net/data/looking-glass/data.json?resource={prefix}") if prefix else None
-        fut_radb = ex.submit(tcp_whois, "whois.radb.net", 43, f"-r {prefix}") if prefix else None
+        fut_radb = ex.submit(tcp_whois_ex, "whois.radb.net", 43, f"-r {prefix}") if prefix else None
         fut_dnsbl = ex.submit(check_dnsbls_doh, ip)
         fut_shodan = ex.submit(fetch_json, f"https://internetdb.shodan.io/{ip}", 10)
         fut_gn = ex.submit(fetch_json, f"https://api.greynoise.io/v3/community/{ip}", 10)
@@ -1062,16 +1215,21 @@ def _collect_ipv4(
         fut_scam = ex.submit(fetch_scamalytics, ip) if web_scrape else None
         fut_iprisk = ex.submit(fetch_iprisk, ip) if web_scrape else None
 
-        rir_host, rir_raw = fut_rir_whois.result() if fut_rir_whois else ("", "")
+        rir_host, rir_raw, rir_trunc = fut_rir_whois.result() if fut_rir_whois else ("", "", None)
         if ip_rir:
-            _whois_status(result, "rir_whois", rir_raw)
+            _whois_status(result, "rir_whois", rir_raw, rir_trunc)
         else:
             _status(result, "rir_whois", "unknown", "RIR discovery failed")
-        if result["source_status"]["rir_whois"]["state"] != "ok":
+        if result["source_status"]["rir_whois"]["state"] not in ("ok", "partial"):
             rir_raw = ""
         whois_country = extract_whois_country(rir_raw)
-        registry_country = rdap_country or whois_country
-        registered = {"RDAP": rdap_country, "WHOIS": whois_country}
+        # Authoritative allocation country (RDAP top-level / WHOIS) beats entity mailing address.
+        registry_country = rdap_country or whois_country or rdap_entity_country
+        registered = {
+            "RDAP": rdap_country,
+            "WHOIS": whois_country,
+            "RDAP_ENTITY": rdap_entity_country if not (rdap_country or whois_country) else "",
+        }
         effective_country = registry_country or geo_country
         regional_raw = rir_raw
 
@@ -1096,12 +1254,13 @@ def _collect_ipv4(
         if m_rwhois and m_rwhois.group(2) == "4321":
             ref_target = f"{m_rwhois.group(1)}:{m_rwhois.group(2)}"
             result["rwhois_referral"] = ref_target
-            result["rwhois_output"] = rwhois_query(m_rwhois.group(1), 4321, ip)
-            if result["rwhois_output"].startswith(("ERROR: non-public", "ERROR: unsupported")):
-                _status(result, "rwhois", "skipped", result["rwhois_output"])
+            rw_out, rw_trunc = rwhois_query_ex(m_rwhois.group(1), 4321, ip)
+            result["rwhois_output"] = rw_out
+            if rw_out.startswith(("ERROR: non-public", "ERROR: unsupported")):
+                _status(result, "rwhois", "skipped", rw_out)
             else:
                 queried_registries.append(f"RWHOIS({ref_target})")
-                _whois_status(result, "rwhois", result["rwhois_output"])
+                _whois_status(result, "rwhois", rw_out, rw_trunc)
 
         m_xref = re.search(
             r"(?:ReferralServer|refer):\s*(?:whois://)?(whois\.(?:ripe|apnic|lacnic|afrinic|arin)\.net)",
@@ -1113,9 +1272,9 @@ def _collect_ipv4(
             xref_rir = infer_rir_from_url_or_text(xref_host) or xref_host
             queried_registries.append(f"Referral({xref_rir})")
             xref_q = f"-B {ip}" if xref_rir in ("RIPE", "AFRINIC") else ip
-            xref_raw = tcp_whois(xref_host, 43, xref_q)
-            _whois_status(result, "referral_whois", xref_raw)
-            if result["source_status"]["referral_whois"]["state"] == "ok":
+            xref_raw, xref_trunc = tcp_whois_ex(xref_host, 43, xref_q)
+            _whois_status(result, "referral_whois", xref_raw, xref_trunc)
+            if result["source_status"]["referral_whois"]["state"] in ("ok", "partial"):
                 regional_rir, regional_raw = xref_rir, xref_raw
                 xref_cc = extract_whois_country(xref_raw)
                 if xref_cc:
@@ -1148,8 +1307,11 @@ def _collect_ipv4(
                 nir_rdap = _dict(details.get("nir_rdap"))
                 has_data = bool(details.get("records") or nir_rdap.get("handle") or nir_rdap.get("name"))
                 error = details.get("whois_error") or nir_rdap.get("error")
+                trunc = details.get("whois_truncated")
                 if error:
                     _status(result, "nir", "partial" if has_data else "error", error)
+                elif trunc:
+                    _status(result, "nir", "partial", trunc)
                 else:
                     _status(result, "nir", "ok" if has_data else "unknown")
 
@@ -1168,7 +1330,7 @@ def _collect_ipv4(
             result["as_sample_prefixes"] = [p.get("prefix") for p in pfxs[:10]]
         if fut_pdb:
             result["peeringdb"] = fut_pdb.result()
-            _observe(result, "peeringdb", result["peeringdb"], ("name", "info_type"), empty_on_404=True)
+            _observe(result, "peeringdb", result["peeringdb"], ("name", "info_type"))
 
         asn_num = int(asn) if (asn and asn.isdigit()) else 0
         is_legacy_arin_16bit = asn_rir == "ARIN" and 0 < asn_num < 65536
@@ -1182,7 +1344,7 @@ def _collect_ipv4(
                 else (f"a + {asn}" if asn_rir == "ARIN" else f"AS{asn}")
             )
             queried_registries.append(f"{asn_rir} ASN(AS{asn})")
-            asn_raw = tcp_whois(asn_host, 43, asn_q)
+            asn_raw, asn_trunc = tcp_whois_ex(asn_host, 43, asn_q)
             result["asn_whois"] = {
                 "rir": asn_rir,
                 "server": asn_host,
@@ -1195,7 +1357,7 @@ def _collect_ipv4(
                     limit=35,
                 ),
             }
-            _whois_status(result, "asn_whois", asn_raw)
+            _whois_status(result, "asn_whois", asn_raw, asn_trunc)
 
         country_mismatch = registry_country != geo_country if (registry_country and geo_country) else None
         result["region_routing"] = {
@@ -1236,13 +1398,13 @@ def _collect_ipv4(
                         paths.add(str(peer["as_path"]))
             result["sample_as_paths"] = sorted(paths)[:8]
         if fut_radb:
-            radb_raw = fut_radb.result()
+            radb_raw, radb_trunc = fut_radb.result()
             result["radb_routes"] = parse_whois_key_lines(
                 radb_raw,
                 ["route:", "origin:", "descr:", "mnt-by:", "changed:", "last-modified:", "source:"],
                 limit=35,
             )
-            _whois_status(result, "radb", radb_raw)
+            _whois_status(result, "radb", radb_raw, radb_trunc)
 
         result["dnsbl_doh"] = fut_dnsbl.result()
         summary = summarize_dnsbl(result["dnsbl_doh"])
@@ -1251,8 +1413,10 @@ def _collect_ipv4(
 
         result["shodan_internetdb"] = fut_shodan.result()
         result["greynoise"] = fut_gn.result()
-        _observe(result, "shodan_internetdb", result["shodan_internetdb"], ("ip", "ports", "hostnames", "tags"), empty_on_404=True)
-        _observe(result, "greynoise", result["greynoise"], ("classification", "noise", "riot"), empty_on_404=True)
+        _observe(result, "shodan_internetdb", result["shodan_internetdb"],
+                 ("ip", "ports", "hostnames", "tags"), verify_404_empty=True)
+        _observe(result, "greynoise", result["greynoise"],
+                 ("classification", "noise", "riot"), verify_404_empty=True)
 
         otx_d = fut_otx.result()
         _observe(result, "otx", otx_d, ("reputation", "pulse_info", "asn", "country_code2"))
@@ -1268,7 +1432,8 @@ def _collect_ipv4(
 
         pc_raw = fut_pcheck.result()
         result["proxycheck"] = pc_raw.get(ip, pc_raw) if pc_raw.get("status") not in ("denied", "error") else pc_raw
-        _observe(result, "proxycheck", result["proxycheck"], ("proxy",))
+        # Accept type/risk even if proxy field is absent (fixes Codex A-4).
+        _observe(result, "proxycheck", result["proxycheck"], ("proxy", "type", "risk"))
 
         result["ipapi_is"] = fut_ipapi_is.result()
         is_flags = ("is_datacenter", "is_proxy", "is_vpn", "is_tor", "is_abuser")
@@ -1342,7 +1507,7 @@ def _collect_deep(
         corp_neighbors: Dict[str, List[str]] = {}
         rwhois_ref = (
             result.get("rwhois_referral")
-            if result["source_status"].get("rwhois", {}).get("state") == "ok" else None
+            if result["source_status"].get("rwhois", {}).get("state") in ("ok", "partial") else None
         )
         for idx, host in s24["custom_ptrs"]:
             blk = idx // 16
@@ -1360,7 +1525,7 @@ def _collect_deep(
                 nd = query_nir_details(nir_cc, addr)
                 corp_neighbors[f"{addr} ({host}) [{nd.get('nir')}]"] = nd.get("records", [])[:6]
             else:
-                _, nraw = query_authoritative_rir_whois(ip_rir, addr, effective_country)
+                _, nraw, _ = query_authoritative_rir_whois(ip_rir, addr, effective_country)
                 corp_neighbors[f"{addr} ({host}) [{ip_rir}]"] = parse_whois_key_lines(
                     nraw,
                     ["NetRange", "CIDR", "NetName", "Organization", "inetnum:", "netname:", "descr:", "owner:"],
@@ -1377,7 +1542,6 @@ def inspect_ip(
     web_scrape: bool = True,
     claimed_country: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Validate input before any I/O; never abort a batch on a single bad entry."""
     observed = datetime.now(timezone.utc).isoformat(timespec="seconds")
     try:
         if "%" in ip:
@@ -1407,15 +1571,21 @@ def inspect_ip(
         if norm_cc:
             result["claimed_country"] = norm_cc
 
-    rdap_country, geo_country, ip_rir = _collect_base(result)
+    rdap_country, rdap_entity_country, geo_country, ip_rir = _collect_base(result)
     if address.version == 4:
-        _collect_ipv4(result, rdap_country, geo_country, ip_rir, deep, web_scrape)
+        _collect_ipv4(result, rdap_country, rdap_entity_country, geo_country, ip_rir, deep, web_scrape)
     else:
+        reg_cc = rdap_country or rdap_entity_country
+        reg_src = {}
+        if rdap_country:
+            reg_src["RDAP"] = rdap_country
+        elif rdap_entity_country:
+            reg_src["RDAP_ENTITY"] = rdap_entity_country
         result["region_routing"] = {
             "ip_rir": ip_rir,
-            "registry_country": rdap_country,
+            "registry_country": reg_cc,
             "geo_country": None,
-            "registry_sources": {"RDAP": rdap_country} if rdap_country else {},
+            "registry_sources": reg_src,
             "nir_mode": "none",
             "queried_registries": [f"{ip_rir} RDAP"] if ip_rir else [],
         }
@@ -1473,7 +1643,7 @@ def print_summary(r: Dict[str, Any]) -> None:
         f"holder={aso.get('holder')}  ASN_prefixes={r.get('as_announced_prefix_count')}"
     )
     pdb = r.get("peeringdb")
-    if isinstance(pdb, dict) and "error" not in pdb:
+    if isinstance(pdb, dict) and "error" not in pdb and not pdb.get("_empty_record"):
         print(
             f"PeeringDB: name={pdb.get('name')}  type={pdb.get('info_type')}  "
             f"scope={pdb.get('info_scope')}  IX={pdb.get('ix_count')}  Fac={pdb.get('fac_count')}"
@@ -1543,8 +1713,8 @@ def print_summary(r: Dict[str, Any]) -> None:
     transfers = r.get("transfer_history") or []
     print(f"登记转移记录（含上级资源） {history_summary(r, 'transfer_history')} · {statuses.get('transfer_history', {}).get('state', 'unknown')}")
     for row in transfers[:12]:
-        src_h = row.get("sourceHolderName") or "—"
-        dst_h = row.get("recipientHolderName") or "—"
+        src_h = row.get("sourceHolderName") or "未提供"
+        dst_h = row.get("recipientHolderName") or "未提供"
         src_cc = row.get("sourceCountryCode") or ""
         dst_cc = row.get("recipientCountryCode") or ""
         src_tag = f"{src_h} ({src_cc})" if src_cc else src_h

@@ -63,7 +63,9 @@ class CollectorAndCliTests(unittest.TestCase):
         self.connect = stub(socket, "create_connection", side_effect=AssertionError("real TCP"))
         self.resolve = stub(socket, "getaddrinfo", side_effect=AssertionError("real DNS"))
         self.ptr = stub(socket, "gethostbyaddr", side_effect=socket.timeout("timeout"))
-        self.whois = stub(app, "tcp_whois", return_value="ERROR: timeout")
+        self._whois_patch = patch.object(app, "tcp_whois_ex", return_value=("ERROR: timeout", None))
+        self.addCleanup(self._whois_patch.stop)
+        self.whois = self._whois_patch.start()
         self.fetch = stub(app, "fetch_json", return_value={"error": "timed out"})
 
     def tearDown(self):
@@ -116,11 +118,13 @@ class CollectorAndCliTests(unittest.TestCase):
                 return {
                     "_final_url": "https://rdap.arin.net/registry/ip/" + V4,
                     "handle": "CHILD", "name": "CHILD-NET", "country": "US",
+                    "startAddress": "1.1.1.0", "endAddress": "1.1.1.255",
                     "links": [{"rel": "up", "href": "https://rdap.arin.net/registry/ip/p1"}],
                 }
             if url.endswith("/p1"):
                 return {
                     "_final_url": url, "handle": "P1", "name": "PARENT1",
+                    "startAddress": "1.0.0.0", "endAddress": "1.255.255.255",
                     "links": [{"rel": "up", "href": "https://rdap.arin.net/registry/ip/p2"}],
                 }
             if url.endswith("/p2"):
@@ -129,8 +133,10 @@ class CollectorAndCliTests(unittest.TestCase):
                 return {"data": {"prefix": "1.1.1.0/24", "asns": [64500]}}
             if "peeringdb.com" in url:
                 return {"data": []}
-            if "shodan.io" in url or "greynoise.io" in url:
-                return {"_status": 404, "error": "HTTP Error 404: Not Found"}
+            if "shodan.io" in url:
+                return {"_status": 404, "_error_body": '{"detail":"No information available"}', "error": "HTTP Error 404"}
+            if "greynoise.io" in url:
+                return {"_status": 404, "_error_body": '{"ip":"1.1.1.1","noise":false,"message":"IP not observed scanning the internet"}', "error": "HTTP Error 404"}
             return {"error": "timeout"}
 
         self.fetch.side_effect = reply
@@ -141,10 +147,168 @@ class CollectorAndCliTests(unittest.TestCase):
         self.assertEqual(r["source_status"]["greynoise"]["state"], "empty")
         self.assertEqual(r["source_status"]["peeringdb"]["state"], "empty")
 
-    def test_ipv6_basic_extracts_entity_country_and_verifies_fcrdns(self):
-        self.ptr.side_effect = None
-        self.ptr.return_value = ("dns.google", [], [])
+        # Generic HTML gateway 404 MUST remain error (never promoted to empty).
+        def gateway_404(url, *args, **kw):
+            if "shodan.io" in url or "greynoise.io" in url:
+                return {"_status": 404, "_error_body": "<html>404 Not Found</html>", "error": "HTTP Error 404"}
+            return {"error": "timeout"}
 
+        self.fetch.side_effect = gateway_404
+        r2 = app.inspect_ip(V4, web_scrape=False)
+        self.assertEqual(r2["source_status"]["shodan_internetdb"]["state"], "error")
+        self.assertEqual(r2["source_status"]["greynoise"]["state"], "error")
+
+    def test_invalid_rdap_does_not_leak_country_and_rejects_abuse_or_unrelated_parent(self):
+        # 1. Invalid ip_rdap range with JP abuse contact + APNIC WHOIS TW -> must pick TW/TWNIC, NOT JP!
+        def bad_rdap_reply(url, *args, **kw):
+            if "rdap.org" in url:
+                return {
+                    "_final_url": "https://rdap.apnic.net/ip/" + V4,
+                    "handle": "WRONG", "name": "WRONG-JP", "country": "JP",
+                    "startAddress": "198.51.100.0", "endAddress": "198.51.100.255",
+                    "entities": [{"roles": ["abuse"], "vcardArray": ["vcard", [["adr", {"label": "Tokyo\nJapan"}, "text", [""] * 7]]]}],
+                }
+            if "twnic.rdap.apnic.net" in url:
+                return {"_final_url": url, "handle": "TW-OK", "name": "TWNIC-NET"}
+            return {"error": "timeout"}
+
+        self.fetch.side_effect = bad_rdap_reply
+        self.whois.return_value = ("inetnum: 1.1.1.0 - 1.1.1.255\ncountry: TW\nsource: APNIC\n", None)
+        r = app.inspect_ip(V4, web_scrape=False)
+        self.assertEqual(r["source_status"]["ip_rdap"]["state"], "unknown")
+        self.assertEqual(r["region_routing"]["registry_country"], "TW")
+        self.assertEqual(r["region_routing"]["nir"], "TWNIC")
+
+        # 2. Valid ip_rdap with abuse=Japan BEFORE registrant=Taiwan + unrelated parent CIDR -> TW & parent rejected.
+        def abuse_first_reply(url, *args, **kw):
+            if "rdap.org" in url:
+                return {
+                    "_final_url": "https://rdap.apnic.net/ip/" + V4,
+                    "handle": "OK-TW", "name": "TW-NET",
+                    "startAddress": "1.1.1.0", "endAddress": "1.1.1.255",
+                    "entities": [
+                        {"roles": ["abuse"], "vcardArray": ["vcard", [["adr", {"label": "Tokyo\nJapan"}, "text", [""] * 7]]]},
+                        {"roles": ["registrant"], "vcardArray": ["vcard", [["adr", {"label": "Taipei\nTaiwan"}, "text", [""] * 7]]]},
+                    ],
+                    "links": [{"rel": "up", "href": "https://rdap.apnic.net/ip/unrelated"}],
+                }
+            if url.endswith("/unrelated"):
+                return {
+                    "_final_url": url, "handle": "UNREL", "name": "HOSTING-UNRELATED",
+                    "startAddress": "198.51.100.0", "endAddress": "198.51.100.255",
+                }
+            return {"error": "timeout"}
+
+        self.fetch.side_effect = abuse_first_reply
+        self.whois.return_value = ("ERROR: timeout", None)
+        r2 = app.inspect_ip(V4, web_scrape=False)
+        self.assertEqual(r2["region_routing"]["registry_country"], "TW")
+        self.assertEqual(r2["ip_rdap_parents"], [])
+        self.assertEqual(r2["source_status"]["rdap_parents"]["state"], "unknown")
+
+    def test_cleanip_ping0_html_parsers_and_proxycheck_type_only(self):
+        # CleanIP negative + FAQ + empty generated_at
+        with patch.object(app, "http_get", return_value=(
+            200,
+            "<html>CleanIP 评分 91 未检测到机场节点。什么是机场节点？报告生成 · </html>",
+        )):
+            c = app.fetch_cleanip(V4)
+        self.assertEqual(c["score"], 91)
+        self.assertEqual(c["airport_status"], "no")
+        self.assertNotIn("airport_text", c)
+        self.assertNotIn("generated_at", c)
+
+        # CleanIP skeleton page with empty generated_at -> {} -> _observe marks unknown
+        with patch.object(app, "http_get", return_value=(200, "<html>报告生成 · </html>")):
+            skeleton = app.fetch_cleanip(V4)
+        self.assertEqual(skeleton, {})
+        dummy = {"ip": V4, "source_status": {}}
+        self.assertEqual(app._observe(dummy, "cleanip_cn_telemetry", skeleton), {})
+        self.assertEqual(dummy["source_status"]["cleanip_cn_telemetry"]["state"], "unknown")
+
+        # CleanIP positive after FAQ picks the positive clause
+        with patch.object(app, "http_get", return_value=(
+            200,
+            "<html>什么是机场节点？本地址已被标记为机场节点：多时区活动。</html>",
+        )):
+            c_pos = app.fetch_cleanip(V4)
+        self.assertEqual(c_pos["airport_status"], "yes")
+        self.assertIn("多时区活动", c_pos["airport_text"])
+
+        # Ping0 bounded risk + year-immune sharing parser
+        pad = " " * 5100
+        with patch.object(app, "http_get", return_value=(
+            200,
+            f"<html>{pad}IP 类型 家庭宽带 IP 风控值 40% 共享人数 1-10 (低风险，2026 年统计) 原生 IP 原生 IP</html>",
+        )):
+            p0 = app.fetch_ping0(V4)
+        self.assertEqual(p0["risk"], "40%")
+        self.assertEqual(p0["shared_users_min"], 1)
+        self.assertEqual(p0["shared_users_tier"], "低风险")
+
+        # proxycheck with type="Hosting" and missing "proxy" key still marks ok and feeds lineage
+        def pc_only(url, *args, **kw):
+            if "proxycheck.io" in url:
+                return {"status": "ok", V4: {"type": "Hosting"}}
+            return {"error": "timeout"}
+
+        self.fetch.side_effect = pc_only
+        r_pc = app.inspect_ip(V4, web_scrape=False)
+        self.assertEqual(r_pc["source_status"]["proxycheck"]["state"], "ok")
+        self.assertEqual(r_pc["verdict"]["lineage"]["label"], "疑似机房或托管")
+
+    def test_whois_truncation_partial_and_doh_ptr_primary(self):
+        # 1. Partial WHOIS timeout reports partial instead of ok.
+        class _TruncSock:
+            def __init__(self):
+                self.calls = 0
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def settimeout(self, t):
+                pass
+            def sendall(self, data):
+                pass
+            def recv(self, n):
+                self.calls += 1
+                if self.calls == 1:
+                    return b"inetnum: 1.1.1.0 - 1.1.1.255\ncountry: AU\n"
+                raise socket.timeout("timed out")
+
+        self.connect.side_effect = None
+        self.connect.return_value = _TruncSock()
+        self._whois_patch.stop()
+        try:
+            raw, trunc = app.tcp_whois_ex("whois.apnic.net", 43, V4, timeout=5)
+        finally:
+            self.whois = self._whois_patch.start()
+        self.assertIn("country: AU", raw)
+        self.assertIn("truncated", trunc)
+        rec = {"source_status": {}}
+        app._whois_status(rec, "rir_whois", raw, trunc)
+        self.assertEqual(rec["source_status"]["rir_whois"]["state"], "partial")
+        self.assertEqual(rec["source_status"]["rir_whois"]["cause"], "timeout")
+
+        # 2. DoH PTR primary returns ok/empty without touching OS socket.gethostbyaddr, and skips OS on HTTP 429.
+        self.ptr.reset_mock()
+        with patch.object(app, "doh_resolve", return_value={
+            "Status": 0,
+            "Question": [{"type": 12, "name": "1.1.1.1.in-addr.arpa."}],
+            "Answer": [{"type": 12, "name": "1.1.1.1.in-addr.arpa.", "data": "one.one.one.one."}],
+        }):
+            self.assertEqual(app.ptr_observation(V4), ("ok", "one.one.one.one"))
+        self.ptr.assert_not_called()
+
+        with patch.object(app, "doh_resolve", return_value={"Status": 3}):
+            self.assertEqual(app.ptr_observation(V4), ("empty", None))
+        self.ptr.assert_not_called()
+
+        with patch.object(app, "doh_resolve", return_value={"_status": 429, "error": "HTTP Error 429"}):
+            self.assertEqual(app.ptr_observation(V4), ("unknown", None))
+        self.ptr.assert_not_called()
+
+    def test_ipv6_basic_extracts_entity_country_and_verifies_fcrdns(self):
         def reply(url, *args, **kw):
             if "rdap.org" in url:
                 return {
@@ -155,13 +319,16 @@ class CollectorAndCliTests(unittest.TestCase):
                         ["adr", {"label": "Mountain View\nCA\nUnited States"}, "text", ["", "", "", "", "", "", ""]],
                     ]]}],
                 }
-            if "dns.google/resolve" in url:
+            if "dns.google/resolve" in url and "type=PTR" in url:
+                return {"Status": 0, "Answer": [{"type": 12, "data": "dns.google."}]}
+            if "dns.google/resolve" in url and "type=AAAA" in url:
                 return {"Status": 0, "Answer": [{"type": 28, "name": "dns.google", "data": V6}]}
             return {"error": "timeout"}
 
         self.fetch.side_effect = reply
         r = app.inspect_ip(V6, deep=True)
         self.assertEqual(r["region_routing"]["registry_country"], "US")
+        self.assertEqual(r["ptr"], "dns.google")
         self.assertTrue(r["fcrdns"]["verified"])
         self.assertEqual(r["verdict"]["lineage"]["label"], "疑似机房或托管")
         self.assertEqual(r["verdict"]["risk"]["label"], "未评估")
@@ -186,13 +353,13 @@ class CollectorAndCliTests(unittest.TestCase):
         self.assertEqual(r["deep_slash24_ptr"]["neighborhood_type"], "dynamic")
         self.assertIn("192.0.2.1 (mail.corp.co.jp) [JPNIC]", r["deep_regional_slash24_neighbors"])
 
-        # Dead reverse zone short-circuits at 32 probes.
+        # Dead reverse zone short-circuits at 32 probes even with 1 stray empty reply (31/32 unknown).
         calls = []
-        def all_fail(addr):
+        def mostly_fail(addr):
             calls.append(addr)
-            return "unknown", None
+            return ("empty", None) if addr.endswith(".176") else ("unknown", None)
 
-        with patch.object(app, "ptr_observation", side_effect=all_fail):
+        with patch.object(app, "ptr_observation", side_effect=mostly_fail):
             dead = app.scan_slash24_ptrs("192.0.2.1")
         self.assertTrue(dead["dead_reverse_zone"])
         self.assertEqual(len(calls), 32)

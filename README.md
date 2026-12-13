@@ -56,19 +56,19 @@ python skills/ipinfo/scripts/ip_forensics.py IP1 IP2 --table --json report.json 
 
 ## v1.5.0 核心能力一览
 
-1. **地区优先的全球注册路由**：先识别 `IP_RIR`（`rdap.org` + `whois.iana.org`）与国家，再精准路由至 5 大 RIR 及 9 组 NIR 映射（JP/KR/TW/BR 执行独立追加查询，CN/ID/VN/IN 与 MX 透明复用 APNIC/LACNIC 不虚报独立源）。`rwhois://:4321` 转介采用 **DoH 优先公网校验 + 字节/总耗时上限**，在 Clash/Mihomo TUN Fake-IP（`198.18.0.0/15`）下稳定直连且防 SSRF。
-2. **BGP / RPKI / PeeringDB / 机构一致性交叉验证**：
+1. **地区优先的全球注册路由与严格校验**：先识别 `IP_RIR`（`rdap.org` + `whois.iana.org`）与国家，再精准路由至 5 大 RIR 及 9 组 NIR 映射（JP/KR/TW/BR 执行独立追加查询，CN/ID/VN/IN 与 MX 透明复用 APNIC/LACNIC 不虚报独立源）。严格校验 RDAP 起止范围、上级地址块包含关系与 `registrant`-only 实体回退国家；WHOIS/RWHOIS 超时或字节截断独立标记 `partial`；`rwhois://:4321` 转介采用 **DoH 优先公网校验 + 字节/总耗时上限**，在 Clash/Mihomo TUN Fake-IP（`198.18.0.0/15`）下稳定直连且防 SSRF。
+2. **国家 × ASN × 运营商角色知识库 & BGP / PeeringDB 交叉验证**：
+   - 内置结构化 `carrier_kb.py` 区分各国消费宽带、消费移动、家宽+商宽混合电信、全球骨干批发（如 `AS2914` NTT Global vs `AS4713` 日本 NTT OCN）及云机房，消除裸品牌词误报并识别跨区挂靠运营商。
    - 分离 RIPEstat `routing-history`（2015 年起完整宣告区间）与 `transfer-history`（独立登记转移记录），进程内共享 8 并发信号量限流。
-   - 新增 **ASN 持有机构 vs RDAP 地址段登记机构一致性比对**，直击挂靠大运营商 ASN 的租用/BYOIP 代理段。
-   - 新增 **PeeringDB 双向冲突检测**：既识别“商业库标 ISP 但 PeeringDB/PTR 为机房”的洗白托管，也警惕“PeeringDB 自称 `Cable/DSL/ISP` 但 `IX=0` 且存在托管/跨区矛盾”的壳子 ASN 伪装。
-3. **10 区严格 DoH DNSBL + FCrDNS**：
-   - 移除已停服的 SORBS，升级为 10 区 DoH（`dns.google`）校验（含 Question/Answer 校验与 `127.255.255.*` 拒查码识别），区分 **攻击/滥用**（`blocklist.de`、`dronebl`、`zen`、`barracudacentral`）、**邮件/邻域连带**（`spamcop`、`psbl`、`uceprotect`、`s5h`）、**邮件策略**（`pbl`）与 **Tor**（`torexit`），并将受限公共 DoH 未知与真实查询错误分开统计。
-   - 自动对所有有 PTR 的 IPv4/IPv6 执行 DoH 正向回验（**FCrDNS**）。
-4. **双轴判读引擎与 `/24` 双维邻域画像**：
-   - 独立输出 `verdict.lineage`（附 6 大原型参考）与 `verdict.risk`，彻底区分“血统”与“纯净度”。
+   - 新增 **ASN 持有机构 vs RDAP 地址段登记机构一致性比对** 与 **PeeringDB 双向冲突检测**（同时抓“商业库标 ISP 但 PeeringDB/PTR 为机房”与“PeeringDB 自称 `Cable/DSL/ISP` 但 `IX=0` + 托管/跨区矛盾”的壳子 ASN 伪装）。
+3. **10 区严格 DoH DNSBL + DoH 优先 PTR / FCrDNS**：
+   - 移除已停服的 SORBS，升级为 10 区 DoH（`dns.google`）校验（含 Question/Answer 校验与 `127.255.255.*` 拒查码识别），区分 **攻击/滥用**、**邮件/邻域连带**、**邮件策略**（`pbl`）与 **Tor**（`torexit`），并将受限公共 DoH 未知与真实查询错误分开统计；Shodan/GreyNoise 仅在 JSON 404 响应体明确确认无记录时记为 `empty`。
+   - 单 IP 与 `--deep` 全 `/24` PTR 扫描均采用 **公共 DoH 优先**（`type=PTR`），彻底规避本地 DNS 漂移与 Windows 无 PTR 时的 NetBIOS 长超时，并对所有有 PTR 的 IPv4/IPv6 执行 DoH 正向回验（**FCrDNS**）。
+4. **顺序无关双轴判读引擎与 `/24` 双维邻域画像**：
+   - 采用两阶段顺序无关血统合成，输出独立 `verdict.lineage`（`低`/`中`/`高` 置信度 + 6 大原型参考；`高` 置信度严格限定为多源一致验证的运营商网络归属，不代表物理独享）与 `verdict.risk`。
    - `--deep` 同时运行 **`/29..25` 周期边界切片** 与 **`/24` 主机类型多数占比**，自动抓出“单 IP 看似家宽但整个 `/24` 多数为服务器/代理”的冲突。
-   - 独立归类 `CleanIP` 机场遥测（带否定语义防误报）与 `Ping0` 极高共享/高风控遥测，并防止 Ping0 缺少移动分类导致原生移动 IP 误冲突。
-5. **IPv6 基础模式 & 离线评测**：IPv6 支持 RDAP（含 vCard 实体国家提取）、PTR + FCrDNS、RIPEstat 路由与转移史（信誉标为 `未评估 (不适用)`）。附 [离线评测工具](tools/README.md)（`tools/evaluate_lineage.py`）支持用脱敏真值样本评估归属准确率。
+   - `CleanIP` 升级为三态解析（排除否定句与 FAQ 误报），`Ping0` 严格边界提取风控值并隔离括号内年份与“非高风险”等否定描述，避免原生移动 IP 误冲突。
+5. **IPv6 基础模式 & 离线评测**：IPv6 支持 RDAP（含 `registrant` vCard 实体国家提取）、DoH PTR + FCrDNS、RIPEstat 路由与转移史（信誉标为 `未评估 (不适用)`）。附 [离线评测工具](tools/README.md)（`tools/evaluate_lineage.py`）支持用含 `region_routing` 与 `source_status` 的脱敏真值样本评估归属准确率。
 
 ---
 

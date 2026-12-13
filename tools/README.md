@@ -12,14 +12,15 @@ python tools/evaluate_lineage.py samples.json
 
 | 证据字段 | 类型 |
 | --- | --- |
-| `ptr`、`rwhois_output` | 脱敏字符串 |
+| `ptr`、`rwhois_output`、`claimed_country` | 脱敏字符串 |
 | `fcrdns.{status,verified}` | 字符串 / 布尔值 |
-| `ip_rdap.{name,type,handle}`、`ip_rdap.entities[].{roles,fn,handle}` | 脱敏字符串/数组（不含联系方式） |
+| `source_status.<source>.state` | 状态枚举（`ok`/`empty`/`unknown`/`error`/`partial`/`skipped`，不含原始 reason） |
+| `ip_rdap.{name,type,handle,remarks}`、`ip_rdap.entities[].{roles,fn,handle}` | 脱敏字符串/数组（不含联系方式） |
 | `ip_rdap_parents[]` | 同 `ip_rdap` 结构数组 |
 | `as_overview.holder`、`proxycheck.type` | 脱敏字符串 |
 | `network_info.asns` | 正整数或数字字符串数组 |
 | `peeringdb.{info_type,ix_count,fac_count}` | 字符串 / 非负整数 |
-| `region_routing.{rir_mismatch,country_mismatch}` | JSON 布尔值 |
+| `region_routing.{rir_mismatch,country_mismatch,registry_country,geo_country}` | JSON 布尔值 / 2 位国家码 |
 | `deep_slash24_ptr.{detected_slicing,neighborhood_type,neighborhood_ratio}` | 字符串 / 数值 |
 | `ip_api.{hosting,mobile}`、`ipapi_is.is_datacenter` | JSON 布尔值 |
 | `ipapi_is.{company.type,asn.type}`、`scamalytics.Datacenter`、`ping0_cn_telemetry.ip_type` | 原始类型字符串 |

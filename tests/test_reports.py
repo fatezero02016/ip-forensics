@@ -79,6 +79,16 @@ class ReportRenderTests(unittest.TestCase):
             self.assertIn("不适用", v6)
             self.assertNotIn("缺少 DNSBL", v6)
 
+    def test_high_confidence_renders_across_all_formats(self):
+        rec = copy.deepcopy(self.record)
+        rec["verdict"]["lineage"]["label"] = "疑似移动接入"
+        rec["verdict"]["lineage"]["confidence"] = "高"
+        for fn in RENDERERS:
+            with self.subTest(renderer=fn.__name__):
+                out = fn([rec])
+                self.assertIn("疑似移动接入", out)
+                self.assertIn("高", out)
+
 
 if __name__ == "__main__":
     unittest.main()

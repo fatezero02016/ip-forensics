@@ -9,7 +9,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from evaluate_lineage import evaluate, main, render
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "ipinfo" / "scripts"))
+from evaluate_lineage import PREDICTIONS, evaluate, main, render
+from verdict_engine import build_verdict
 
 CASES = [
     {"label": "宽带接入", "evidence": {"ptr": "ftth.example.invalid"}},
@@ -50,9 +52,28 @@ class EvaluateLineageTests(unittest.TestCase):
             [{"label": "托管", "evidence": {"peeringdb": {"ix_count": -1}}}],
             [{"label": "托管", "evidence": {"network_info": {"asns": ["bad"]}}}],
             [{"label": "托管", "evidence": {"verdict": {"lineage": {"label": "疑似宽带接入"}}}}],
+            [{"label": "托管", "evidence": {"source_status": {"ip_rdap": {"state": "ok", "reason": "SECRET"}}}}],
+            [{"label": "托管", "evidence": {"source_status": {"ip_rdap": {"state": "bogus"}}}}],
         ):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 evaluate(bad)
+
+    def test_extended_schema_parity_with_verdict_engine(self):
+        # Verify region_routing country + source_status parity with build_verdict.
+        tmo_ev = {
+            "network_info": {"asns": [21928]},
+            "as_overview": {"holder": "TMOBILE-AS21928 - T-Mobile USA, Inc."},
+            "ip_rdap": {"handle": "NET-TMO", "name": "TMO9", "entities": [{"roles": ["registrant"], "fn": ["T-Mobile USA, Inc."]}]},
+            "region_routing": {"registry_country": "US", "geo_country": "US", "rir_mismatch": False, "country_mismatch": False},
+            "source_status": {"ptr": {"state": "empty"}},
+            "ip_api": {"mobile": True, "hosting": False},
+            "proxycheck": {"type": "Wireless"},
+        }
+        v_direct = build_verdict(tmo_ev)["lineage"]
+        self.assertEqual(v_direct["label"], "疑似移动接入")
+        self.assertEqual(v_direct["confidence"], "高")
+        m = evaluate([{"label": "移动接入", "evidence": tmo_ev}])
+        self.assertEqual(m["移动接入"][PREDICTIONS[v_direct["label"]]], 1)
 
     def test_cli_offline_and_safe_errors(self):
         out = io.StringIO()

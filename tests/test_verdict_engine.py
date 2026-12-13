@@ -6,7 +6,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "ipinfo" / "scripts"))
 from dns_checks import summarize_dnsbl
-from verdict_engine import build_verdict, compare_asn_rdap_orgs
+from verdict_engine import (
+    build_verdict,
+    compare_asn_rdap_orgs,
+    parse_cleanip_airport_status,
+    parse_ping0_sharing,
+)
 
 PROXY_NO = {"proxycheck": {"proxy": "no"}, "ip_api": {"proxy": False}}
 
@@ -60,6 +65,7 @@ class VerdictEngineTests(unittest.TestCase):
             ip_rdap={"handle": "NET-TMO", "name": "TMO9", "entities": [{"roles": ["registrant"], "fn": ["T-Mobile USA, Inc."]}]},
             as_overview={"holder": "TMOBILE-AS21928 - T-Mobile USA, Inc."},
             network_info={"asns": [21928]},
+            region_routing={"registry_country": "US", "geo_country": "US"},
             peeringdb={"info_type": "Cable/DSL/ISP", "ix_count": 9, "fac_count": 16},
             ip_api={"mobile": True, "hosting": False},
             proxycheck={"proxy": "no", "type": "Wireless"},
@@ -68,8 +74,26 @@ class VerdictEngineTests(unittest.TestCase):
             ptr=None,
         )
         self.assertEqual(r["lineage"]["label"], "疑似移动接入")
-        self.assertEqual(r["lineage"]["confidence"], "中")
+        self.assertEqual(r["lineage"]["confidence"], "高")
+        self.assertTrue(any("高置信度仅代表运营商网络归属" in s for s in r["lineage"]["reasons"]))
         self.assertFalse(r["lineage"]["conflicts"])
+
+        # Lame/unresponsive reverse DNS (SERVFAIL) on mobile carrier caps at 中 (does not crash to 低).
+        r_lame = run_verdict(
+            ip_rdap={"handle": "NET-TMO", "name": "TMO9", "entities": [{"roles": ["registrant"], "fn": ["T-Mobile USA, Inc."]}]},
+            as_overview={"holder": "TMOBILE-AS21928 - T-Mobile USA, Inc."},
+            network_info={"asns": [21928]},
+            region_routing={"registry_country": "US", "geo_country": "US"},
+            peeringdb={"info_type": "Cable/DSL/ISP", "ix_count": 9, "fac_count": 16},
+            ip_api={"mobile": True, "hosting": False},
+            proxycheck={"proxy": "no", "type": "Wireless"},
+            source_status={"ptr": {"state": "unknown"}},
+            deep_slash24_ptr={"dead_reverse_zone": True, "unknown_count": 31},
+            ptr=None,
+        )
+        self.assertEqual(r_lame["lineage"]["label"], "疑似移动接入")
+        self.assertEqual(r_lame["lineage"]["confidence"], "中")
+        self.assertTrue(any("无法确定目标 PTR" in g for g in r_lame["gaps"]))
 
     def test_apnic_org_match_ignores_individual_tech_contact_and_uses_remarks(self):
         r = run_verdict(
@@ -163,6 +187,116 @@ class VerdictEngineTests(unittest.TestCase):
         r = run_verdict({"bl.blocklist.de": "listed"}, ip_version=6)
         self.assertEqual(r["risk"]["label"], "未评估")
         self.assertEqual(r["risk"]["confidence"], "不适用")
+
+    def test_cleanip_3state_and_ping0_adversarial_negatives(self):
+        for text, expected in (
+            ("本地址不是机场节点。", "no"),
+            ("未检测到机场节点。", "no"),
+            ("机场节点：否。", "no"),
+            ("什么是机场节点？", "unknown"),
+            ("什么是机场节点？本 IP 属于机场节点：多时区活动。", "yes"),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(parse_cleanip_airport_status(text), expected)
+
+        self.assertEqual(parse_ping0_sharing("1-5 (非高风险)"), (1, None))
+        self.assertEqual(parse_ping0_sharing("1-5（非高风险）"), (1, None))
+        self.assertEqual(parse_ping0_sharing("1-10 (低风险，2026 年统计)"), (1, "低风险"))
+        self.assertEqual(parse_ping0_sharing("10000+ (极度风险)"), (10000, "极度风险"))
+
+        # Combined negative CleanIP + negative Ping0 MUST NOT trigger risk.
+        clean_zones = {
+            "bl.blocklist.de": {"state": "not_listed"},
+            "dnsbl.dronebl.org": {"state": "not_listed"},
+            "bl.spamcop.net": {"state": "not_listed"},
+            "psbl.surriel.com": {"state": "not_listed"},
+        }
+        r = run_verdict(
+            clean_zones,
+            **PROXY_NO,
+            cleanip_cn_telemetry={"airport_text": "未检测到机场节点。什么是机场节点？"},
+            ping0_cn_telemetry={"shared_users": "1-10 (低风险，2026 年统计)", "risk": "40%"},
+        )
+        self.assertEqual(r["risk"]["label"], "可用来源未见明确风险")
+        self.assertNotIn("中文出海共享遥测", r["risk"]["signals"])
+
+        r_neg_high = run_verdict(
+            clean_zones,
+            **PROXY_NO,
+            cleanip_cn_telemetry={"airport_text": "机场节点：否。"},
+            ping0_cn_telemetry={"shared_users": "1-5 (非高风险)"},
+        )
+        self.assertEqual(r_neg_high["risk"]["label"], "可用来源未见明确风险")
+        self.assertNotIn("中文出海共享遥测", r_neg_high["risk"]["signals"])
+
+    def test_wholesale_as2914_is_order_independent(self):
+        base = {"network_info": {"asns": [2914]}, "region_routing": {"geo_country": "US"}}
+        # Access cues from PTR or proxycheck behave identically without conflict flip-flops.
+        r_ptr = run_verdict(**base, ptr="dyn-1.dsl.example.invalid")
+        r_pc = run_verdict(**base, proxycheck={"type": "Residential"})
+        self.assertEqual(r_ptr["lineage"]["label"], "疑似宽带接入")
+        self.assertEqual(r_pc["lineage"]["label"], "疑似宽带接入")
+        self.assertEqual(r_ptr["lineage"]["confidence"], "低")
+        self.assertEqual(r_pc["lineage"]["confidence"], "低")
+
+        # Mobile cues from RDAP or ip-api behave identically and stay capped at 低 on wholesale ASN.
+        r_rdap = run_verdict(**base, ip_rdap={"handle": "M", "name": "MOBILE-POOL"})
+        r_api = run_verdict(**base, ip_api={"mobile": True}, proxycheck={"type": "Wireless"})
+        self.assertEqual(r_rdap["lineage"]["label"], "疑似移动接入")
+        self.assertEqual(r_api["lineage"]["label"], "疑似移动接入")
+        self.assertEqual(r_api["lineage"]["confidence"], "低")
+
+        # Wholesale ASN alone without downstream access evidence classifies as hosting/transit.
+        r_alone = run_verdict(**base)
+        self.assertEqual(r_alone["lineage"]["label"], "疑似机房或托管")
+
+    def test_no_bare_word_brand_false_positive_and_out_of_market_conflict(self):
+        # 'Spectrum Medical' on an unrelated ASN must NOT trigger Charter Spectrum broadband.
+        med = run_verdict(
+            ip_rdap={"handle": "NET-MED", "name": "SPECTRUM-MED", "entities": [{"roles": ["registrant"], "fn": ["Spectrum Medical Inc"]}]},
+            ptr="lab.spectrum.example.invalid",
+            network_info={"asns": [64500]},
+            as_overview={"holder": "SPECTRUM-MED - Spectrum Medical Inc"},
+        )
+        self.assertEqual(med["lineage"]["label"], "证据不足")
+
+        # Out-of-market domestic carrier (JP AS2527 appearing in US) must flag conflict.
+        oom = run_verdict(
+            network_info={"asns": [2527]},
+            region_routing={"registry_country": "US", "geo_country": "US"},
+            ping0_cn_telemetry={"ip_type": "家庭宽带 IP"},
+        )
+        self.assertTrue(any("不视为当地自营家宽" in c for c in oom["conflicts"]))
+        self.assertNotIn("Ping0", oom["lineage"]["signals"].get("宽带接入特征", []))
+
+    def test_high_confidence_requires_fcrdns_for_fixed_and_excludes_mixed_telecom(self):
+        fixed_base = dict(
+            ip_rdap={"handle": "HKCABLE", "name": "HKCABLE-BROADBAND", "entities": [{"roles": ["registrant"], "fn": ["i-CABLE Network Limited"]}]},
+            as_overview={"holder": "HKCABLE-AS-AP Hong Kong Cable Television Ltd."},
+            network_info={"asns": [9908]},
+            region_routing={"registry_country": "HK", "geo_country": "HK"},
+            peeringdb={"info_type": "Cable/DSL/ISP", "ix_count": 3, "fac_count": 4},
+            ptr="125-59-104-111.hkcable.com.hk",
+            proxycheck={"proxy": "no", "type": "Residential"},
+        )
+        no_fc = run_verdict(**fixed_base)
+        self.assertEqual(no_fc["lineage"]["confidence"], "中")
+        with_fc = run_verdict(**fixed_base, fcrdns={"status": "ok", "verified": True})
+        self.assertEqual(with_fc["lineage"]["confidence"], "高")
+
+        # Mixed fixed/corp telecom (JP AS2527) never elevates to 高 even with FCrDNS=True.
+        mixed = run_verdict(
+            ip_rdap={"handle": "SONET", "name": "SO-NET", "entities": [{"roles": ["registrant"], "fn": ["Sony Network Communications Inc."]}]},
+            as_overview={"holder": "SONET - Sony Network Communications Inc."},
+            network_info={"asns": [2527]},
+            region_routing={"registry_country": "JP", "geo_country": "JP"},
+            peeringdb={"info_type": "Cable/DSL/ISP", "ix_count": 5, "fac_count": 8},
+            ptr="182-171-80-193.tokyo.ap.nuro.jp",
+            fcrdns={"status": "ok", "verified": True},
+            proxycheck={"proxy": "no", "type": "Residential"},
+        )
+        self.assertEqual(mixed["lineage"]["label"], "疑似宽带接入")
+        self.assertEqual(mixed["lineage"]["confidence"], "中")
 
 
 if __name__ == "__main__":

@@ -5,11 +5,13 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "ipinfo" / "scripts"))
+from carrier_kb import lookup_carrier_policy
 from dns_checks import (
     DNSBLS,
     classify_dnsbl,
     classify_ptr_host,
     detect_subnet_slicing,
+    parse_doh_ptr_payload,
     ptr_base_domain,
     summarize_dnsbl,
     summarize_slash24_ptrs,
@@ -139,6 +141,39 @@ class DnsChecksTests(unittest.TestCase):
         self.assertTrue(dead["dead_reverse_zone"])
         self.assertIsNone(dead["detected_slicing"])
         self.assertEqual(detect_subnet_slicing([i for i in range(256) if i % 16 in (0, 15)])[:3], "/28")
+
+    def test_parse_doh_ptr_payload_valid_cname_nxdomain_and_errors(self):
+        rev = "10.2.0.192.in-addr.arpa"
+        ok = parse_doh_ptr_payload("192.0.2.10", {
+            "Status": 0,
+            "Question": [{"type": 12, "name": rev + "."}],
+            "Answer": [
+                {"type": 5, "name": rev + ".", "data": "10.0-25.2.0.192.in-addr.arpa."},
+                {"type": 12, "name": "10.0-25.2.0.192.in-addr.arpa.", "data": "host.example.net."},
+            ],
+        })
+        self.assertEqual(ok, ("ok", "host.example.net"))
+        self.assertEqual(parse_doh_ptr_payload("192.0.2.10", {"Status": 3}), ("empty", None))
+        self.assertEqual(parse_doh_ptr_payload("192.0.2.10", {"Status": 0}), ("empty", None))
+        self.assertEqual(parse_doh_ptr_payload("192.0.2.10", {"Status": 2}), ("unknown", None))
+        self.assertEqual(parse_doh_ptr_payload("192.0.2.10", {"Status": 0, "TC": True}), ("unknown", None))
+        self.assertEqual(parse_doh_ptr_payload("192.0.2.10", {"error": "timeout"}), ("unknown", None))
+        bad_q = parse_doh_ptr_payload("192.0.2.10", {
+            "Status": 0,
+            "Question": [{"type": 12, "name": "1.1.1.1.in-addr.arpa."}],
+            "Answer": [{"type": 12, "name": "1.1.1.1.in-addr.arpa.", "data": "one.one.one.one."}],
+        })
+        self.assertEqual(bad_q, ("unknown", None))
+
+    def test_carrier_kb_country_asn_role_policies(self):
+        self.assertEqual(lookup_carrier_policy(["2914"], "US")["status"], "wholesale_transit")
+        self.assertEqual(lookup_carrier_policy(["4713"], "JP")["status"], "in_market_mixed_telecom")
+        self.assertEqual(lookup_carrier_policy(["4713"], "US")["status"], "out_of_market_carrier")
+        self.assertEqual(lookup_carrier_policy(["21928"], "US")["status"], "in_market_consumer_mobile")
+        self.assertEqual(lookup_carrier_policy(["21928"], "JP")["status"], "out_of_market_carrier")
+        self.assertEqual(lookup_carrier_policy(["7922"], "US")["status"], "in_market_consumer_fixed")
+        self.assertEqual(lookup_carrier_policy(["15169"], "US")["status"], "cloud_datacenter")
+        self.assertIsNone(lookup_carrier_policy(["64500"], "US"))
 
 
 if __name__ == "__main__":

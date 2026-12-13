@@ -63,16 +63,23 @@ python scripts/ip_forensics.py IP1 IP2 --table --json report.json --markdown rep
 - `--no-web-scrape`: Skips CleanIP, Ping0, Scamalytics, and IPRisk HTML fetches.
 - **L1 Registry (Region-First)**: Identifies country & authoritative RIR
   (`rdap.org` → `whois.iana.org` fallback) **first**, routes strictly to the
-  matching RIR among ARIN/RIPE/APNIC/LACNIC/AFRINIC, follows DoH-validated
-  public `rwhois://:4321` referrals (safe under local TUN Fake-IP
-  `198.18.0.0/15`), and runs additional NIR queries only for JP/KR/TW/BR
-  (while CN/ID/VN/IN use APNIC and MX uses LACNIC transparently).
-- **L2 BGP, RPKI & PeeringDB**: Checks RIPEstat `network-info`, `as-overview`,
-  `announced-prefixes`, `rpki-validation`, `routing-status`, `looking-glass`,
-  separate `routing-history` vs `transfer-history`, RADB IRR, **ASN-holder vs
-  RDAP-registrant org consistency**, and **PeeringDB** (`info_type`, `IX`,
-  `Fac`) — catching both geofeed-washed hosting AND PeeringDB-spoofed shell
-  ISPs (`Cable/DSL/ISP` with `IX=0` + hosting/cross-RIR contradictions).
+  matching RIR among ARIN/RIPE/APNIC/LACNIC/AFRINIC, validates RDAP IP range
+  and parent CIDR containment (reading entity country fallback strictly from
+  `role="registrant"`), tracks WHOIS/RWHOIS timeout or byte-limit truncation as
+  `partial`, follows DoH-validated public `rwhois://:4321` referrals (safe
+  under local TUN Fake-IP `198.18.0.0/15`), and runs additional NIR queries
+  only for JP/KR/TW/BR (while CN/ID/VN/IN use APNIC and MX uses LACNIC
+  transparently).
+- **L2 BGP, RPKI, PeeringDB & Carrier KB**: Checks RIPEstat `network-info`,
+  `as-overview`, `announced-prefixes`, `rpki-validation`, `routing-status`,
+  `looking-glass`, separate `routing-history` vs `transfer-history`, RADB IRR,
+  **Country × ASN × Carrier × Business Role KB** (`carrier_kb.py`, separating
+  consumer fixed/mobile, mixed domestic telecoms, global wholesale transit such
+  as `AS2914`/`AS174`, and cloud/hosting while flagging out-of-market carriers),
+  **ASN-holder vs RDAP-registrant org consistency**, and **PeeringDB**
+  (`info_type`, `IX`, `Fac`) — catching both geofeed-washed hosting AND
+  PeeringDB-spoofed shell ISPs (`Cable/DSL/ISP` with `IX=0` + hosting/cross-RIR
+  contradictions).
 - **L3 Global Reputation & 10-Zone DoH DNSBL**: Verifies 10 zones over DoH
   (`dns.google`) with Question/Answer and `127.255.255.*` refusal validation,
   separating **attack/abuse** (`bl.blocklist.de`, `dnsbl.dronebl.org`, `zen`,
@@ -80,18 +87,27 @@ python scripts/ip_forensics.py IP1 IP2 --table --json report.json --markdown rep
   `psbl.surriel.com`, `dnsbl-1.uceprotect.net`, `all.s5h.net`), **policy**
   (`pbl.spamhaus.org`), and **Tor** (`torexit.dan.me.uk`), plus `proxycheck`
   (`vpn=1&asn=1&risk=1`), `ip-api`, `ipapi.is`, `Scamalytics`, `Shodan
-  InternetDB`, `GreyNoise` (HTTP 404 → `empty`), and `OTX`.
-- **L3+ FCrDNS & `--deep` `/24` Profiling**: Verifies forward-confirmed rDNS
-  (`FCrDNS`) via DoH on every IP with a PTR. `--deep` runs a 256-IP `/24` PTR
+  InternetDB`, `GreyNoise` (HTTP 404 promoted to `empty` only after verifying
+  the provider's JSON body), and `OTX`.
+- **L3+ DoH PTR, FCrDNS & `--deep` `/24` Profiling**: Queries PTR via public
+  DoH (`dns.google` `type=PTR`) first — avoiding local DNS divergence and
+  Windows NetBIOS fallback stalls — and verifies forward-confirmed rDNS
+  (`FCrDNS`) on every IP with a PTR. `--deep` runs a fast DoH 256-IP `/24` PTR
   sweep (with 32-probe dead-zone short-circuit) delivering **both** `/29../25`
   boundary slicing detection AND `/24` host-type majority profiling (flagging
   single-IP-residential vs `/24`-hosting conflicts), regional neighbor WHOIS,
   `/28` Shodan InternetDB, and `/28` Ping0 contrast.
-- **L4 CN-Outbound Sharing Telemetry**: Surfaces `CleanIP` (with negation
-  guard) and `Ping0` extreme-sharing/high-risk signals under dedicated
+- **L4 CN-Outbound Sharing Telemetry**: Uses a 3-state `CleanIP` airport parser
+  (`yes`/`no`/`unknown`, filtering prefix/suffix negations and FAQ questions)
+  and bounded/year-safe `Ping0` risk & sharing parser under dedicated
   China-outbound categories without conflating them with global blacklists.
-- **IPv6 Basic Mode**: RDAP (with entity vCard country fallback), PTR + FCrDNS,
-  and RIPEstat routing/transfer records (`risk` marked `未评估 (不适用)`).
+- **Dual-Axis Order-Independent Verdict**: Two-phase lineage synthesis with
+  `低` / `中` / `高` qualitative confidence (`高` strictly reserved for
+  multi-source corroborated in-market consumer carrier or cloud lineage with
+  zero conflicts/gaps and verified org consistency — never proving physical
+  exclusivity or platform acceptance).
+- **IPv6 Basic Mode**: RDAP (with `registrant` vCard country fallback), DoH PTR
+  + FCrDNS, and RIPEstat routing/transfer records (`risk` marked `未评估 (不适用)`).
 
 ---
 
